@@ -11,26 +11,32 @@ import (
 // CLI 2026-12-23: a hook's deny held in auto mode.
 //
 // It reads the hook's input from in and writes its answer to out. Input it
-// cannot read is refused, never let through.
-func Hook(in io.Reader, out io.Writer) error {
+// cannot read is refused, never let through. guard, if not nil, is asked
+// next: it returns the message for a step it denies (the repository guard).
+func Hook(in io.Reader, out io.Writer, guard func(tool string, input json.RawMessage, cwd string) (string, bool)) error {
 	var h struct {
 		Tool  string          `json:"tool_name"`
 		Input json.RawMessage `json:"tool_input"`
+		Dir   string          `json:"cwd"`
 	}
-	why, refused := "", false
+	msg := ""
 	if err := json.NewDecoder(io.LimitReader(in, 8<<20)).Decode(&h); err != nil || h.Tool == "" {
-		why, refused = "a step the Slack agent could not read", true
-	} else {
-		why, refused = Refuse(h.Tool, h.Input)
+		msg = RefusedMessage("a step the Slack agent could not read").Message
+	} else if why, refused := Refuse(h.Tool, h.Input); refused {
+		msg = RefusedMessage(why).Message
+	} else if guard != nil {
+		if m, deny := guard(h.Tool, h.Input, h.Dir); deny {
+			msg = m
+		}
 	}
-	if !refused {
+	if msg == "" {
 		return nil // no answer: the permission mode decides
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
 		"hookSpecificOutput": map[string]string{
 			"hookEventName":            "PreToolUse",
 			"permissionDecision":       "deny",
-			"permissionDecisionReason": RefusedMessage(why).Message,
+			"permissionDecisionReason": msg,
 		},
 	})
 }

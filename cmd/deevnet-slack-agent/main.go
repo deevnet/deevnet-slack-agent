@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/deevnet/deevnet-slack-agent/internal/approval"
 	"github.com/deevnet/deevnet-slack-agent/internal/claude"
+	"github.com/deevnet/deevnet-slack-agent/internal/guard"
 	"github.com/deevnet/deevnet-slack-agent/internal/secret"
 	"github.com/deevnet/deevnet-slack-agent/internal/sessions"
 	"github.com/deevnet/deevnet-slack-agent/internal/slackagent"
@@ -49,13 +51,34 @@ func main() {
 		os.Exit(terminalLock(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "hook-refuse" {
-		if err := approval.Hook(os.Stdin, os.Stdout); err != nil {
+		if err := approval.Hook(os.Stdin, os.Stdout, repoGuard(os.Args[2:])); err != nil {
 			fmt.Fprintln(os.Stderr, "hook-refuse:", err)
 			os.Exit(2) // exit 2 blocks the step: fail closed
 		}
 		os.Exit(0)
 	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// repoGuard is the hook's repository guard, for the turn's thread; with no
+// thread (a turn the agent did not start) there is none.
+func repoGuard(args []string) func(string, json.RawMessage, string) (string, bool) {
+	fs := flag.NewFlagSet("hook-refuse", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dir := fs.String("guard-dir", "", "where the repository guard keeps what each thread owns")
+	_ = fs.Parse(args)
+	thread := os.Getenv(guard.ThreadEnv)
+	if *dir == "" || thread == "" {
+		return nil
+	}
+	g := &guard.Guard{Dir: *dir, Thread: thread}
+	return func(tool string, input json.RawMessage, cwd string) (string, bool) {
+		why, deny := g.Check(tool, input, cwd)
+		if !deny {
+			return "", false
+		}
+		return guard.Message(why), true
+	}
 }
 
 // terminalLock runs as a session hook. It never fails the session: a problem
@@ -132,6 +155,7 @@ type config struct {
 	stateFile       string
 	socket          string
 	lockDir         string
+	guardDir        string
 	allowed         slackagent.Allowed
 }
 
@@ -195,7 +219,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Claude: claude.Runner{
 			Binary: cfg.claudeBinary, Dir: cfg.workDir, TokenFile: cfg.claudeTokenFile,
 			Approve: []string{self, "mcp-approve", "-socket", cfg.socket},
-			Hook:    []string{self, "hook-refuse"},
+			Hook:    []string{self, "hook-refuse", "-guard-dir", cfg.guardDir},
 		},
 		Store: store,
 		Turns: approvals,
@@ -243,6 +267,7 @@ func parse(args []string, stderr io.Writer) (config, bool, error) {
 	fs.StringVar(&cfg.claudeBinary, "claude", "claude", "the Claude Code CLI")
 	fs.StringVar(&cfg.workDir, "workdir", "/srv/dvnt", "where sessions run")
 	fs.StringVar(&cfg.stateFile, "state-file", filepath.Join(stateDir, "sessions.json"), "which thread is which session")
+	fs.StringVar(&cfg.guardDir, "guard-dir", filepath.Join(stateDir, "guard"), "where the repository guard keeps what each thread owns")
 	fs.StringVar(&cfg.lockDir, "lock-dir", termlock.DefaultDir(), "where terminal sessions' locks are kept")
 	fs.StringVar(&cfg.socket, "socket", filepath.Join(runDir, "approvals.sock"), "where the prompt tool reaches the agent")
 	fs.StringVar(&cfg.allowed.Channel, "channel", "", "the private channel's ID (C…)")

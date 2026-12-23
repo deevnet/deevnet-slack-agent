@@ -1,0 +1,140 @@
+package guard
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// repoAt makes a real git repository on main with one commit.
+func repoAt(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "start"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	return dir
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+func edit(path string) json.RawMessage {
+	b, _ := json.Marshal(map[string]string{"file_path": path})
+	return b
+}
+
+func bash(cmd string) json.RawMessage {
+	b, _ := json.Marshal(map[string]string{"command": cmd})
+	return b
+}
+
+func newGuard(t *testing.T) *Guard {
+	return &Guard{Dir: t.TempDir(), Thread: "1766500000.000100"}
+}
+
+func TestACleanRepoOnMainIsOwnedAndStaysSo(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	g := newGuard(t)
+	if why, deny := g.Check("Edit", edit(filepath.Join(r, "a.txt")), r); deny {
+		t.Fatalf("first edit denied: %s", why)
+	}
+	os.WriteFile(filepath.Join(r, "a.txt"), []byte("x"), 0o644) // now dirty by the thread's own hand
+	if why, deny := g.Check("Write", edit(filepath.Join(r, "b.txt")), r); deny {
+		t.Fatalf("second edit denied: %s", why)
+	}
+	if why, deny := g.Check("Bash", bash("git switch -c fix-x && git commit -am x"), r); deny {
+		t.Fatalf("branch and commit denied: %s", why)
+	}
+	git(t, r, "switch", "-q", "-c", "fix-x")
+	if why, deny := g.Check("Bash", bash("git push -u origin fix-x"), r); deny {
+		t.Fatalf("its own branch denied: %s", why)
+	}
+}
+
+func TestADirtyRepoIsLeftAlone(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	os.WriteFile(filepath.Join(r, "operator-notes.txt"), []byte("x"), 0o644)
+	g := newGuard(t)
+	why, deny := g.Check("Edit", edit(filepath.Join(r, "a.txt")), r)
+	if !deny || !strings.Contains(why, "changes this Slack thread did not make") || !strings.Contains(why, "operator-notes.txt") {
+		t.Fatalf("got %q, %v", why, deny)
+	}
+}
+
+func TestVaultFilesDoNotMakeARepoDirty(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	os.MkdirAll(filepath.Join(r, "group_vars", "all"), 0o755)
+	os.WriteFile(filepath.Join(r, "group_vars", "all", "vault.yml"), []byte("not a secret"), 0o600)
+	os.MkdirAll(filepath.Join(r, ".openbao"), 0o700)
+	os.WriteFile(filepath.Join(r, ".openbao", "h-shares.json"), []byte("{}"), 0o600)
+	if why, deny := newGuard(t).Check("Edit", edit(filepath.Join(r, "hosts.yml")), r); deny {
+		t.Fatalf("denied: %s", why)
+	}
+}
+
+func TestABranchTheThreadDidNotMakeIsLeftAlone(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	git(t, r, "switch", "-q", "-c", "operators-branch")
+	why, deny := newGuard(t).Check("Bash", bash("git commit --allow-empty -m x"), r)
+	if !deny || !strings.Contains(why, `"operators-branch"`) {
+		t.Fatalf("got %q, %v", why, deny)
+	}
+}
+
+func TestAnOwnedRepoMovedToAnotherBranchIsLeftAlone(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	g := newGuard(t)
+	if _, deny := g.Check("Edit", edit(filepath.Join(r, "a")), r); deny {
+		t.Fatal("first edit denied")
+	}
+	git(t, r, "switch", "-q", "-c", "made-at-the-terminal")
+	if why, deny := g.Check("Edit", edit(filepath.Join(r, "a")), r); !deny || !strings.Contains(why, "now on branch") {
+		t.Fatalf("got %q, %v", why, deny)
+	}
+}
+
+func TestReadsAndFilesOutsideRepositoriesAreNotGuarded(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	git(t, r, "switch", "-q", "-c", "operators-branch")
+	g := newGuard(t)
+	for _, c := range []string{"git status && git log -3", "git diff HEAD~1", "git branch --show-current", "git -C . fetch", "ls -la"} {
+		if why, deny := g.Check("Bash", bash(c), r); deny {
+			t.Errorf("%q denied: %s", c, why)
+		}
+	}
+	if why, deny := g.Check("Write", edit("/tmp/scratch-note.txt"), r); deny {
+		t.Errorf("a file outside any repository denied: %s", why)
+	}
+}
+
+func TestTheGitCommandsAreFoundWhereTheyRun(t *testing.T) {
+	got := gitChanges(`cd /srv/dvnt/a && git add -A && git -C ../b commit -m "x"; GIT_EDITOR=true git rebase main | cat; echo git push`, "/srv/dvnt")
+	want := []change{{"/srv/dvnt/a", ""}, {"/srv/dvnt/b", ""}, {"/srv/dvnt/a", ""}}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if nb := gitChanges("git checkout -b fix-1 origin/main", "/x"); len(nb) != 1 || nb[0].newBranch != "fix-1" {
+		t.Fatalf("new branch: %v", nb)
+	}
+}

@@ -51,7 +51,15 @@ The hooks, in `~/.claude/settings.json` (the Builder role installs them):
 A Slack turn's own CLI is marked (`DEEVNET_SLACK_TURN`), so the hooks leave it alone. A lock
 names the `claude` process and its start time, so one left by a session that died is ignored.
 
-Not built yet: the repository guard and the session broker.
+**The repository guard.** A Slack thread leaves alone a repository you left with uncommitted
+changes, or on a branch the thread didn't make. The first time a thread changes a repository (an
+edit, or a git command that changes it), the repository must be clean and on `main`. The thread
+then owns it, and may go on changing it while it stays on `main` or on a branch the thread made.
+Vault and shares files don't count against "clean", since they are never touched from Slack. The
+guard runs in the same hook as the refusals, in every mode. It reads a shell command for its git
+commands and `cd`s: it is there to stop accidents, not a determined workaround.
+
+Not built yet: the session broker.
 
 ```bash
 deevnet-slack-agent -channel C… -operator U… \
