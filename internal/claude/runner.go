@@ -39,6 +39,7 @@ type TurnInput struct {
 	Resume string // the session to carry on; empty starts one
 	ID     string // names the turn to the prompt tool
 	Auto   bool   // run in the CLI's auto mode instead of default
+	Thread string // the Slack thread, for the repository guard
 }
 
 // Refused are the deny rules every turn runs with: a vault file or a shares
@@ -114,15 +115,19 @@ func shellQuote(w string) string {
 // (termlock.SlackEnv; repeated here so this package needs no other).
 const SlackEnv = "DEEVNET_SLACK_TURN"
 
+// ThreadEnv names the turn's Slack thread, for the repository guard
+// (guard.ThreadEnv).
+const ThreadEnv = "DEEVNET_SLACK_THREAD"
+
 // env is the child's environment: the agent's own, without any API key, so a
 // session can only run on the operator's subscription, with the subscription
 // token when one is configured, and marked as a Slack turn.
-func env(token, turn string) []string {
+func env(token, turn, thread string) []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", SlackEnv:
+		case "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", SlackEnv, ThreadEnv:
 			continue
 		}
 		out = append(out, kv)
@@ -133,7 +138,11 @@ func env(token, turn string) []string {
 	if turn == "" {
 		turn = "unnamed"
 	}
-	return append(out, SlackEnv+"="+turn)
+	out = append(out, SlackEnv+"="+turn)
+	if thread != "" {
+		out = append(out, ThreadEnv+"="+thread)
+	}
+	return out
 }
 
 // ErrNoResult means the CLI ended without reporting how the turn went.
@@ -157,7 +166,7 @@ func (r Runner) Turn(ctx context.Context, t TurnInput, onEvent func(Event)) (*Re
 	}
 	cmd := exec.CommandContext(ctx, bin, Args(t.Resume, t.Auto, append(r.hookArgs(), r.approveArgs(t.ID)...)...)...)
 	cmd.Dir = r.Dir
-	cmd.Env = env(token, t.ID)
+	cmd.Env = env(token, t.ID, t.Thread)
 	cmd.Stdin = strings.NewReader(t.Prompt)
 	var stderr tail
 	cmd.Stderr = &stderr

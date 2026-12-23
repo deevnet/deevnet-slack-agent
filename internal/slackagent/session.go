@@ -131,7 +131,7 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 		defer s.Turns.End(turn)
 	}
 
-	res, err := s.Claude.Turn(ctx, claude.TurnInput{Prompt: m.Text, Resume: resume, ID: turn, Auto: auto}, func(ev claude.Event) {
+	res, err := s.Claude.Turn(ctx, claude.TurnInput{Prompt: m.Text, Resume: resume, ID: turn, Auto: auto, Thread: m.Thread}, func(ev claude.Event) {
 		switch ev.Kind {
 		case claude.KindInit:
 			// Recorded at once, so the thread can be carried on even if
