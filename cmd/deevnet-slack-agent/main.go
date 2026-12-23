@@ -4,8 +4,9 @@
 // Deny, and a work session is opened through the session broker on an
 // authenticator code (ADR-0060).
 //
-// Built so far: the Slack connection. It answers only the operator, only in
-// the agent's channel, and for now only says that Claude is not connected.
+// Built so far: the Slack connection, answering only the operator in the
+// agent's channel, and threads as sessions. Approvals are not built: a step
+// the permission settings do not allow is refused, and the thread says so.
 package main
 
 import (
@@ -23,7 +24,9 @@ import (
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/socketmode"
 
+	"github.com/deevnet/deevnet-slack-agent/internal/claude"
 	"github.com/deevnet/deevnet-slack-agent/internal/secret"
+	"github.com/deevnet/deevnet-slack-agent/internal/sessions"
 	"github.com/deevnet/deevnet-slack-agent/internal/slackagent"
 	"github.com/deevnet/deevnet-slack-agent/internal/version"
 )
@@ -34,9 +37,13 @@ func main() {
 
 // config is what run needs to connect. Tokens are named by file, never given.
 type config struct {
-	appTokenFile string
-	botTokenFile string
-	allowed      slackagent.Allowed
+	appTokenFile    string
+	botTokenFile    string
+	claudeTokenFile string // optional: empty uses the operator's stored login
+	claudeBinary    string
+	workDir         string
+	stateFile       string
+	allowed         slackagent.Allowed
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -66,12 +73,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	store, err := sessions.Open(cfg.stateFile)
+	if err != nil {
+		log.Print(err)
+		return 1
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	api := slack.New(botToken, slack.OptionAppLevelToken(appToken))
 	sm := socketmode.New(api)
-	err = slackagent.Run(ctx, sm, cfg.allowed, slackagent.Placeholder{API: api})
+	handler := &slackagent.Sessions{
+		Slack:  slackagent.SlackAPI{API: api},
+		Claude: claude.Runner{Binary: cfg.claudeBinary, Dir: cfg.workDir, TokenFile: cfg.claudeTokenFile},
+		Store:  store,
+	}
+	err = slackagent.Run(ctx, sm, cfg.allowed, handler)
 	if err != nil && ctx.Err() == nil {
 		log.Printf("slack: %v", err)
 		return 1
@@ -82,6 +100,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func parse(args []string, stderr io.Writer) (config, bool, error) {
 	credDir := os.Getenv("CREDENTIALS_DIRECTORY") // set by systemd's LoadCredential=
+	stateDir := os.Getenv("STATE_DIRECTORY")      // set by systemd's StateDirectory=
+	if stateDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			stateDir = filepath.Join(home, ".local", "state", "deevnet-slack-agent")
+		}
+	}
 	def := func(name string) string {
 		if credDir == "" {
 			return ""
@@ -95,6 +119,10 @@ func parse(args []string, stderr io.Writer) (config, bool, error) {
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.StringVar(&cfg.appTokenFile, "app-token-file", def("slack-app-token"), "file holding the app-level token (xapp-…)")
 	fs.StringVar(&cfg.botTokenFile, "bot-token-file", def("slack-bot-token"), "file holding the bot token (xoxb-…)")
+	fs.StringVar(&cfg.claudeTokenFile, "claude-token-file", "", "file holding a `claude setup-token` token; empty uses the operator's stored login")
+	fs.StringVar(&cfg.claudeBinary, "claude", "claude", "the Claude Code CLI")
+	fs.StringVar(&cfg.workDir, "workdir", "/srv/dvnt", "where sessions run")
+	fs.StringVar(&cfg.stateFile, "state-file", filepath.Join(stateDir, "sessions.json"), "which thread is which session")
 	fs.StringVar(&cfg.allowed.Channel, "channel", "", "the private channel's ID (C…)")
 	fs.StringVar(&cfg.allowed.Operator, "operator", "", "the operator's Slack user ID (U…)")
 	if err := fs.Parse(args); err != nil {

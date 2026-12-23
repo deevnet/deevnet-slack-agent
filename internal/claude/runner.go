@@ -1,0 +1,145 @@
+package claude
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/deevnet/deevnet-slack-agent/internal/secret"
+)
+
+// Runner starts turns of Claude Code sessions.
+type Runner struct {
+	Binary    string // the claude CLI; "claude" if empty
+	Dir       string // where sessions run: the operator's working tree
+	TokenFile string // a `claude setup-token` token; empty uses the operator's stored login
+}
+
+// Refused are the deny rules every turn runs with: a vault file or a shares
+// file is never read, whatever the operator would approve (ADR-0060 §3). Each
+// pattern is given relative to the working tree and absolute (//), so a path
+// outside the tree is refused too. Checked against the CLI 2026-12-23: Read is
+// refused on such files, and shell commands are refused in default mode
+// without approval.
+var Refused = []string{
+	"Read(**/vault*.yml)", "Read(//**/vault*.yml)",
+	"Read(**/.openbao/**)", "Read(//**/.openbao/**)",
+	"Read(**/*shares*.json)", "Read(//**/*shares*.json)",
+}
+
+// Args are the CLI arguments for one turn. The permission mode is always
+// given, so a session never inherits a looser mode from the settings; the
+// refusals are always passed; --bare never is.
+func Args(resume string) []string {
+	a := []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "default"}
+	if resume != "" {
+		a = append(a, "--resume", resume)
+	}
+	a = append(a, "--disallowedTools")
+	return append(a, Refused...)
+}
+
+// env is the child's environment: the agent's own, without any API key, so a
+// session can only run on the operator's subscription, and with the
+// subscription token when one is configured.
+func env(token string) []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		switch k {
+		case "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN":
+			continue
+		}
+		out = append(out, kv)
+	}
+	if token != "" {
+		out = append(out, "CLAUDE_CODE_OAUTH_TOKEN="+token)
+	}
+	return out
+}
+
+// ErrNoResult means the CLI ended without reporting how the turn went.
+var ErrNoResult = errors.New("claude ended without a result")
+
+// Turn runs one turn: prompt is sent on standard input (not as an argument,
+// so it is not in the process listing), and each event is passed to onEvent
+// as it arrives. resume is the session to carry on, or empty for a new one.
+func (r Runner) Turn(ctx context.Context, prompt, resume string, onEvent func(Event)) (*Result, error) {
+	token := ""
+	if r.TokenFile != "" {
+		t, err := secret.ReadToken(r.TokenFile, "sk-ant-")
+		if err != nil {
+			return nil, err
+		}
+		token = t
+	}
+	bin := r.Binary
+	if bin == "" {
+		bin = "claude"
+	}
+	cmd := exec.CommandContext(ctx, bin, Args(resume)...)
+	cmd.Dir = r.Dir
+	cmd.Env = env(token)
+	cmd.Stdin = strings.NewReader(prompt)
+	var stderr tail
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("starting %s: %w", bin, err)
+	}
+
+	var result *Result
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 0, 64*1024), 32*1024*1024)
+	for sc.Scan() {
+		evs, err := Parse(sc.Bytes())
+		if err != nil {
+			continue // a line the parser can't read is skipped, not fatal
+		}
+		for _, ev := range evs {
+			if ev.Kind == KindResult {
+				result = ev.Result
+			}
+			onEvent(ev)
+		}
+	}
+	scanErr := sc.Err()
+	waitErr := cmd.Wait()
+	switch {
+	case result != nil:
+		return result, nil
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case scanErr != nil:
+		return nil, scanErr
+	case waitErr != nil:
+		return nil, fmt.Errorf("%s: %w: %s", bin, waitErr, stderr.String())
+	}
+	return nil, ErrNoResult
+}
+
+// tail keeps the last few KB written to it, for an error message.
+type tail struct{ b []byte }
+
+const tailMax = 2048
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > tailMax {
+		t.b = t.b[len(t.b)-tailMax:]
+	}
+	return len(p), nil
+}
+
+func (t *tail) String() string { return string(bytes.TrimSpace(t.b)) }
+
+var _ io.Writer = (*tail)(nil)

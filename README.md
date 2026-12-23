@@ -15,13 +15,21 @@ is opened away from the terminal is
 ## Status
 
 Being built, a piece at a time, as the [plan](https://docs.deevnet.net/docs/roadmap/infrastructure/substrate/slack-agent/plan/)
-lists it. Built so far: **the Slack connection.** It connects over Socket Mode, answers only the
-operator in the one private channel, marks each accepted message 👀 and replies in its thread that
-Claude is not connected yet.
+lists it. Built so far: **the Slack connection and threads as sessions.** A message in the private channel
+starts a Claude Code session in `/srv/dvnt`, and a reply in its thread carries it on. Claude's text,
+and a line for each tool it calls, stream into the thread. A ✅ means the turn finished and ⚠ means
+it didn't. One turn runs at a time.
+
+**Approvals are not built yet.** Each turn runs in the CLI's `default` permission mode, so anything
+your settings don't already allow is refused, and the thread lists what was. Reading a vault or
+shares file is refused always. Not built yet either: the lock that keeps a Slack session from
+starting while a terminal session runs, and the repository guard.
 
 ```bash
 deevnet-slack-agent -channel C… -operator U… \
   -app-token-file /path/to/xapp-token -bot-token-file /path/to/xoxb-token
+# optional: -claude-token-file (a `claude setup-token` token; default: your stored login),
+#           -workdir (default /srv/dvnt), -state-file (default ~/.local/state/deevnet-slack-agent/sessions.json)
 ```
 
 Each token file holds one token and must be readable only by its owner (0600 or 0400). Under
