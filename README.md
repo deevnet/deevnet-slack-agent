@@ -101,7 +101,8 @@ Claude has three tools, served beside the approval tool and allowed without a pr
   a wrong code. The tool waits until the operator answers or the turn ends.
 - **Once open,** the thread says until when, and posts an *End session* button.
 - **Every turn's playbooks** get `ANSIBLE_VAULT_PASSWORD_FILE` (the broker's `deevnet-vault-pass`)
-  and `SSH_AUTH_SOCK` (its agent), so they use an open session. They fail while it is sealed.
+  and `ANSIBLE_SSH_EXTRA_ARGS=-o IdentityAgent=` its agent, so they use an open session and fail
+  while it is sealed. Only Ansible's SSH uses that agent: `git push` keeps the operator's own.
 - **Off unless set up:** `-broker-socket /run/deevnet-session-broker/broker.sock` turns it on.
 
 Not built yet: the broker's unit and kit enrollment in the Builder role.

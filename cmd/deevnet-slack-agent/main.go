@@ -213,7 +213,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		approvals.Broker = slackagent.BrokerClient{Socket: cfg.brokerSocket}
 		turnEnv = []string{
 			"ANSIBLE_VAULT_PASSWORD_FILE=" + cfg.vaultPass,
-			"SSH_AUTH_SOCK=" + cfg.agentSocket,
+			// Only Ansible's SSH uses the broker's agent: git and gh keep
+			// the operator's own.
+			"ANSIBLE_SSH_EXTRA_ARGS=-o IdentityAgent=" + cfg.agentSocket,
 			"DEEVNET_BROKER_SOCKET=" + cfg.brokerSocket,
 		}
 	}
