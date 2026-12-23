@@ -64,25 +64,28 @@ func dispatch(ctx context.Context, sm *socketmode.Client, a Allowed, h Handler, 
 			return
 		}
 		log.Printf("slack: message %s in thread %s", m.TS, m.Thread)
-		h.Handle(ctx, m)
+		// A turn can run for minutes: the event loop must keep reading and
+		// acknowledging, or Slack resends what it has not heard back about.
+		go h.Handle(ctx, m)
 	}
 }
 
-// Placeholder is the handler until sessions are built: it marks the message
-// as seen and says, in its thread, that Claude is not connected yet. It is
-// enough to prove the path from Slack to the build server and back.
-type Placeholder struct {
+// SlackAPI adapts the Slack client to Poster. Text is escaped, so nothing
+// Claude writes can become a mention, a channel ping or a disguised link.
+type SlackAPI struct {
 	API *slack.Client
 }
 
-func (p Placeholder) Handle(ctx context.Context, m Message) {
-	if err := p.API.AddReactionContext(ctx, "eyes", slack.NewRefToMessage(m.Channel, m.TS)); err != nil {
-		log.Printf("slack: marking message %s: %v", m.TS, err)
-	}
-	_, _, err := p.API.PostMessageContext(ctx, m.Channel,
-		slack.MsgOptionTS(m.Thread),
-		slack.MsgOptionText("Received. Claude isn't connected yet: this is the Slack path only.", false))
-	if err != nil {
-		log.Printf("slack: replying in thread %s: %v", m.Thread, err)
-	}
+func (a SlackAPI) React(ctx context.Context, channel, ts, name string) error {
+	return a.API.AddReactionContext(ctx, name, slack.NewRefToMessage(channel, ts))
+}
+
+func (a SlackAPI) Post(ctx context.Context, channel, thread, text string) (string, error) {
+	_, ts, err := a.API.PostMessageContext(ctx, channel, slack.MsgOptionTS(thread), slack.MsgOptionText(text, true))
+	return ts, err
+}
+
+func (a SlackAPI) Update(ctx context.Context, channel, ts, text string) error {
+	_, _, _, err := a.API.UpdateMessageContext(ctx, channel, ts, slack.MsgOptionText(text, true))
+	return err
 }
