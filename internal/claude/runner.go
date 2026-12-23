@@ -57,6 +57,24 @@ var Refused = []string{
 	"Read(**/vault*.yml)", "Read(//**/vault*.yml)",
 	"Read(**/.openbao/**)", "Read(//**/.openbao/**)",
 	"Read(**/*shares*.json)", "Read(//**/*shares*.json)",
+	// The work-session kit (ADR-0060 §3). Checked against the CLI
+	// 2026-12-23: Bash(systemd-creds:*) refused the command unasked.
+	"Read(//etc/credstore/**)", "Read(//etc/credstore.encrypted/**)",
+	"Read(//run/credentials/**)", "Read(//var/lib/deevnet-session-broker/**)",
+	"Edit(//etc/credstore/**)", "Edit(//etc/credstore.encrypted/**)", "Edit(//var/lib/deevnet-session-broker/**)",
+	"Bash(systemd-creds:*)", "Bash(sudo systemd-creds:*)",
+	"Bash(deevnet-vault-pass:*)", "Bash(/usr/local/bin/deevnet-vault-pass:*)",
+	"Bash(deevnet-session-broker share:*)", "Bash(deevnet-session-broker vault-pass:*)",
+	"Bash(/usr/local/bin/deevnet-session-broker share:*)", "Bash(/usr/local/bin/deevnet-session-broker vault-pass:*)",
+}
+
+// UserSettings is the deny list as a Claude Code settings file, for the
+// operator's user scope (~/.claude/settings.json), so it holds in every
+// session, at the terminal too, and in every mode (ADR-0060 §3). The
+// Builder role merges it in at install.
+func UserSettings() []byte {
+	b, _ := json.MarshalIndent(map[string]any{"permissions": map[string]any{"deny": Refused}}, "", "  ")
+	return append(b, '\n')
 }
 
 // Args are the CLI arguments for one turn. The permission mode is always
