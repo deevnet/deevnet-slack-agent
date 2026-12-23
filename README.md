@@ -59,7 +59,39 @@ Vault and shares files don't count against "clean", since they are never touched
 guard runs in the same hook as the refusals, in every mode. It reads a shell command for its git
 commands and `cd`s: it is there to stop accidents, not a determined workaround.
 
-Not built yet: the session broker.
+## The session broker
+
+`deevnet-session-broker` ([ADR-0060](https://github.com/deevnet/deevnet-docs/blob/main/content/docs/architecture/decisions/substrate/0060-work-sessions-opened-from-slack.md)
+§1–§2) is a second program in the same release: a root system service on the Builder that holds
+the work-session kit and opens a work session on an authenticator code.
+
+- **The kit** is four systemd credentials, sealed to the Builder's TPM (`LoadCredentialEncrypted=`):
+  `vault-password`, `unseal-share` (a copy of share 2), `session-key` (an SSH key for
+  `a_autoprov` used for nothing else) and `totp-secret`. Each is read only when needed.
+- **A code opens a session** for one Slack thread. Each code works once, and five wrong codes in a
+  row lock the broker until `deevnet-session-broker reset` is run as root. A fresh code from the
+  same thread extends the session.
+- **Opening** runs the session play as the operator, the same `make bao-open` as at the terminal,
+  with the broker's SSH agent and `deevnet-vault-pass` (this program under that name) as
+  `ANSIBLE_VAULT_PASSWORD_FILE`. The play gets share 2 from `deevnet-session-broker share`. If
+  OpenBao was open already, nothing is opened, and nothing is sealed later.
+- **What it gives out:** the vault password only to `ansible-playbook` and what runs under it, and
+  share 2 only once, to the play the broker is running. Its sockets answer only the operator's user
+  and root. Its SSH agent holds the session key with a lifetime no longer than the session, and
+  clients can't add, remove or lock keys.
+- **The session closes** after four hours, on a close request from its thread, or when the broker
+  stops. The broker removes the key, forgets the vault password, and runs `make bao-close` if it
+  opened OpenBao. A session left open by a restart is closed when the broker starts.
+
+```bash
+deevnet-session-broker status   # open or sealed
+# Enrolling the authenticator, at the terminal (never in an agent's session):
+deevnet-session-broker totp-new 2>/dev/tty | sudo systemd-creds encrypt --with-key=tpm2 \
+    --name=totp-secret - /etc/credstore.encrypted/totp-secret
+```
+
+Not built yet: the Slack side of a work session (the code form, and the open and close tools that
+tell Claude only "open" or "sealed"), and the broker's unit and kit enrollment in the Builder role.
 
 ```bash
 deevnet-slack-agent -channel C… -operator U… \

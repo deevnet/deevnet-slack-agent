@@ -3,8 +3,9 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILT   ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 NAME := deevnet-slack-agent
+# The programs a release carries: the agent, and the session broker (ADR-0060).
+BINS := deevnet-slack-agent deevnet-session-broker
 ARCH := amd64
-FILE := $(NAME)-$(VERSION)-linux-$(ARCH)
 
 # The Builder's artifact tree, where the builder role finds the release.
 ARTIFACTS_ROOT ?= /srv/deevnet-http
@@ -27,8 +28,8 @@ help:
 	@echo ""
 	@echo "  test   go test ./..."
 	@echo "  vet    go vet ./..."
-	@echo "  build  static linux/$(ARCH) binary in bin/"
-	@echo "  dist   the release files in dist/: the binary and its sha256 (CI runs this on a tag)"
+	@echo "  build  static linux/$(ARCH) binaries in bin/: $(BINS)"
+	@echo "  dist   the release files in dist/: each binary and its sha256 (CI runs this on a tag)"
 	@echo "  stage  on the Builder: fetch release VERSION from GitHub, check it, and"
 	@echo "         install it under $(STAGE_DIR) (sudo)"
 	@echo ""
@@ -41,14 +42,16 @@ vet:
 	go vet ./...
 
 build:
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(NAME) ./cmd/$(NAME)
+	@set -e; for b in $(BINS); do \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b; \
+	done
 
 dist: build
 	@case "$(VERSION)" in *-dirty|dev) echo "refusing to package VERSION=$(VERSION); commit and tag first" >&2; exit 1;; esac
 	mkdir -p dist
-	cp bin/$(NAME) dist/$(FILE)
-	cd dist && sha256sum $(FILE) > $(FILE).sha256
-	@cat dist/$(FILE).sha256
+	@set -e; for b in $(BINS); do \
+	  f=$$b-$(VERSION)-linux-$(ARCH); cp bin/$$b dist/$$f; (cd dist && sha256sum $$f > $$f.sha256 && cat $$f.sha256); \
+	done
 
 # The Builder never builds what it deploys: it fetches the release CI built,
 # checks the checksum CI published, and stages both.
@@ -56,13 +59,16 @@ stage:
 	@case "$(VERSION)" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "VERSION must be a release tag, such as v0.1.0: got $(VERSION)" >&2; exit 1;; esac
 	@set -e; TMP=$$(mktemp -d); trap 'rm -rf "$$TMP"' EXIT; \
 	  URL=https://github.com/$(REPO)/releases/download/$(VERSION); \
-	  curl -fsSL --limit-rate $(UPSTREAM_RATE) -o "$$TMP/$(FILE)" "$$URL/$(FILE)"; \
-	  curl -fsSL -o "$$TMP/$(FILE).sha256" "$$URL/$(FILE).sha256"; \
-	  (cd "$$TMP" && sha256sum -c $(FILE).sha256); \
 	  sudo install -d -o nginx -g nginx -m 0755 $(STAGE_DIR); \
-	  sudo install -o nginx -g nginx -m 0644 "$$TMP/$(FILE)" $(STAGE_DIR)/$(FILE); \
-	  sudo install -o nginx -g nginx -m 0644 "$$TMP/$(FILE).sha256" $(STAGE_DIR)/$(FILE).sha256
-	@echo "staged $(STAGE_DIR)/$(FILE)"
+	  for b in $(BINS); do \
+	    f=$$b-$(VERSION)-linux-$(ARCH); \
+	    curl -fsSL --limit-rate $(UPSTREAM_RATE) -o "$$TMP/$$f" "$$URL/$$f"; \
+	    curl -fsSL -o "$$TMP/$$f.sha256" "$$URL/$$f.sha256"; \
+	    (cd "$$TMP" && sha256sum -c $$f.sha256); \
+	    sudo install -o nginx -g nginx -m 0644 "$$TMP/$$f" $(STAGE_DIR)/$$f; \
+	    sudo install -o nginx -g nginx -m 0644 "$$TMP/$$f.sha256" $(STAGE_DIR)/$$f.sha256; \
+	    echo "staged $(STAGE_DIR)/$$f"; \
+	  done
 
 clean:
 	rm -rf bin dist
