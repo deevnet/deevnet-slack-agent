@@ -14,11 +14,17 @@ type Handler interface {
 	Handle(ctx context.Context, m Message)
 }
 
+// Interactor acts on a button press or form submission. It checks who sent
+// it itself.
+type Interactor interface {
+	Interact(ctx context.Context, cb slack.InteractionCallback)
+}
+
 // Run connects to Slack and serves until ctx ends. Every request Slack sends
 // is acknowledged at once, whatever it is, so Slack never resends it; only
 // accepted messages reach h. Events are never logged whole: they can carry a
 // verification token and the operator's text.
-func Run(ctx context.Context, sm *socketmode.Client, a Allowed, h Handler) error {
+func Run(ctx context.Context, sm *socketmode.Client, a Allowed, h Handler, i Interactor) error {
 	go func() {
 		for {
 			select {
@@ -28,14 +34,14 @@ func Run(ctx context.Context, sm *socketmode.Client, a Allowed, h Handler) error
 				if !ok {
 					return
 				}
-				dispatch(ctx, sm, a, h, evt)
+				dispatch(ctx, sm, a, h, i, evt)
 			}
 		}
 	}()
 	return sm.RunContext(ctx)
 }
 
-func dispatch(ctx context.Context, sm *socketmode.Client, a Allowed, h Handler, evt socketmode.Event) {
+func dispatch(ctx context.Context, sm *socketmode.Client, a Allowed, h Handler, i Interactor, evt socketmode.Event) {
 	if evt.Request != nil {
 		if err := sm.Ack(*evt.Request); err != nil {
 			log.Printf("slack: acknowledging a %s request: %v", evt.Type, err)
@@ -50,6 +56,12 @@ func dispatch(ctx context.Context, sm *socketmode.Client, a Allowed, h Handler, 
 		log.Print("slack: connection failed; retrying")
 	case socketmode.EventTypeInvalidAuth:
 		log.Print("slack: a token was refused; check the token files")
+	case socketmode.EventTypeInteractive:
+		cb, ok := evt.Data.(slack.InteractionCallback)
+		if !ok || i == nil {
+			return
+		}
+		go i.Interact(ctx, cb) // opening a form must not wait behind other events
 	case socketmode.EventTypeEventsAPI:
 		outer, ok := evt.Data.(slackevents.EventsAPIEvent)
 		if !ok || outer.Type != slackevents.CallbackEvent {
