@@ -14,9 +14,18 @@ is opened away from the terminal is
 
 ## Status
 
-Not built yet. The binary prints its version (`-version`) and refuses to run otherwise. v1 is
-built here a piece at a time, as the [plan](https://docs.deevnet.net/docs/roadmap/infrastructure/substrate/slack-agent/plan/)
-lists it.
+Being built, a piece at a time, as the [plan](https://docs.deevnet.net/docs/roadmap/infrastructure/substrate/slack-agent/plan/)
+lists it. Built so far: **the Slack connection.** It connects over Socket Mode, answers only the
+operator in the one private channel, marks each accepted message 👀 and replies in its thread that
+Claude is not connected yet.
+
+```bash
+deevnet-slack-agent -channel C… -operator U… \
+  -app-token-file /path/to/xapp-token -bot-token-file /path/to/xoxb-token
+```
+
+Each token file holds one token and must be readable only by its owner (0600 or 0400). Under
+systemd the files default to `$CREDENTIALS_DIRECTORY/slack-app-token` and `slack-bot-token`.
 
 ## How it will work
 
