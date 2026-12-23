@@ -38,6 +38,8 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
 - **The unmodified `claude` CLI, never the Agent SDK, never `--bare`.** Anthropic's terms allow the
   Agent SDK only with an API key, and the agent runs on the operator's subscription through a
   `claude setup-token` token, which `--bare` ignores.
+- **Tokens come from files, never flags or the environment** (`internal/secret`), so they never
+  show in a process listing. Never log a Slack event whole: it can carry a verification token.
 - **One user, one channel.** A message from anyone but the configured Slack user ID, or outside the
   configured channel, is ignored without a reply.
 - **The refusals are in code, before any prompt is posted.** Merging a pull request (`gh pr
