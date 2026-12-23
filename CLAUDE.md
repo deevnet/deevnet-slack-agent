@@ -1,0 +1,57 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+`deevnet-slack-agent` joins a private Slack channel to Claude Code sessions on the Deevnet build
+server (the Slack Agent roadmap item in deevnet-docs, and ADR-0060). A thread is a session; a step
+the permission settings do not allow is put to the operator with Approve and Deny; a work session
+is opened through the session broker on an authenticator code. One static linux/amd64 binary,
+installed on the build server by a role in `ansible-collection-deevnet.builder` from a release CI
+built.
+
+The plan in deevnet-docs (`content/docs/roadmap/infrastructure/substrate/slack-agent/plan.md`) is
+the list of what v1 is. Its definition of done is frozen: a new idea goes to v2 or Later there, not
+into this code.
+
+## Commands
+
+```bash
+make test       # go test ./...
+make vet        # go vet ./...
+make build      # static linux/amd64 binary in bin/
+make dist       # release files in dist/ (CI, on a tag)
+make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, stage it
+```
+
+## Rules that are easy to get wrong
+
+- **No secret is ever logged, printed, posted or kept in a test.** Not the Slack tokens, the
+  Claude token, an authenticator code, a share or the vault password. Fixtures use values that are
+  plainly fake (`xoxb-test-not-a-token`). The repository is public.
+- **Claude never handles the kit.** The agent passes the operator's code to the session broker and
+  tells Claude only "open" or "sealed". It never reads, decrypts or passes on the vault password,
+  a share or the session key itself (ADR-0060 §3).
+- **Never read a vault file or a shares file, in this repository's work either.** Not with a glob,
+  not with `head`, not to check whether it is encrypted. Pass explicit paths to git.
+- **The unmodified `claude` CLI, never the Agent SDK, never `--bare`.** Anthropic's terms allow the
+  Agent SDK only with an API key, and the agent runs on the operator's subscription through a
+  `claude setup-token` token, which `--bare` ignores.
+- **One user, one channel.** A message from anyone but the configured Slack user ID, or outside the
+  configured channel, is ignored without a reply.
+- **The refusals are in code, before any prompt is posted.** Merging a pull request (`gh pr
+  merge`, the merge API) and reading a vault or shares file are denied even if the operator would
+  approve. Each refusal has a test.
+- **An approval waits until it is answered.** It has no timeout. The prompt tool sends MCP
+  progress while it waits, so the CLI does not drop it as idle.
+- **A deny stops Claude.** Its message tells Claude not to retry the step or work around it, to
+  post where it got to and to end its turn. The operator's optional reason goes with it.
+- **Codes and deny reasons go in forms, never in channel messages,** so they are not kept in the
+  channel's history.
+- **The terminal comes first.** No Slack session starts while a terminal Claude Code session holds
+  its lock, and a session leaves alone any repository that is dirty or on a branch it did not make.
+- **Never call it "Claude Code".** Anthropic's branding rules for agents built on Claude do not
+  allow the name. It is the Deevnet Agent in Slack.
+- **Standard library first.** Expected dependencies are a Slack client with Socket Mode and an MCP
+  server library. Don't add a framework, a logging library or a database.
