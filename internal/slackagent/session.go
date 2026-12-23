@@ -32,6 +32,14 @@ type Turns interface {
 	End(turn string)
 }
 
+// Terminal keeps the terminal first: Held reports a terminal session that is
+// running, and SlackTurn marks a Slack turn as running until its release is
+// called.
+type Terminal interface {
+	Held() (since time.Time, dir string, held bool)
+	SlackTurn() (release func(), err error)
+}
+
 // Store remembers each thread's session and mode.
 type Store interface {
 	Get(thread string) (string, bool)
@@ -48,6 +56,7 @@ type Sessions struct {
 	Claude Turner
 	Store  Store
 	Turns  Turns            // nil: no approvals
+	Term   Terminal         // nil: no terminal lock
 	Now    func() time.Time // for tests; time.Now if nil
 
 	busy sync.Mutex
@@ -79,6 +88,25 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 			log.Printf("slack: marking message %s: %v", m.TS, err)
 		}
 		return
+	}
+
+	if s.Term != nil {
+		if since, dir, held := s.Term.Held(); held {
+			text := fmt.Sprintf("A Claude session is open in a terminal on the Builder (since %s, in %s). "+
+				"The terminal comes first: send this again once it has ended.", since.Format("15:04"), dir) // Post escapes
+			if _, err := s.Slack.Post(ctx, m.Channel, m.Thread, text); err != nil {
+				log.Printf("slack: replying in thread %s: %v", m.Thread, err)
+			}
+			if err := s.Slack.React(ctx, m.Channel, m.TS, "no_entry"); err != nil {
+				log.Printf("slack: marking message %s: %v", m.TS, err)
+			}
+			return
+		}
+		release, err := s.Term.SlackTurn()
+		if err != nil {
+			log.Printf("termlock: marking the Slack turn: %v", err)
+		}
+		defer release()
 	}
 
 	auto := s.Store.Auto(m.Thread)

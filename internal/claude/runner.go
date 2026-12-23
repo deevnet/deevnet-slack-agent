@@ -110,15 +110,19 @@ func shellQuote(w string) string {
 	return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
 }
 
+// SlackEnv marks the CLI as running a Slack turn, for the user-scope hooks
+// (termlock.SlackEnv; repeated here so this package needs no other).
+const SlackEnv = "DEEVNET_SLACK_TURN"
+
 // env is the child's environment: the agent's own, without any API key, so a
-// session can only run on the operator's subscription, and with the
-// subscription token when one is configured.
-func env(token string) []string {
+// session can only run on the operator's subscription, with the subscription
+// token when one is configured, and marked as a Slack turn.
+func env(token, turn string) []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN":
+		case "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", SlackEnv:
 			continue
 		}
 		out = append(out, kv)
@@ -126,7 +130,10 @@ func env(token string) []string {
 	if token != "" {
 		out = append(out, "CLAUDE_CODE_OAUTH_TOKEN="+token)
 	}
-	return out
+	if turn == "" {
+		turn = "unnamed"
+	}
+	return append(out, SlackEnv+"="+turn)
 }
 
 // ErrNoResult means the CLI ended without reporting how the turn went.
@@ -150,7 +157,7 @@ func (r Runner) Turn(ctx context.Context, t TurnInput, onEvent func(Event)) (*Re
 	}
 	cmd := exec.CommandContext(ctx, bin, Args(t.Resume, t.Auto, append(r.hookArgs(), r.approveArgs(t.ID)...)...)...)
 	cmd.Dir = r.Dir
-	cmd.Env = env(token)
+	cmd.Env = env(token, t.ID)
 	cmd.Stdin = strings.NewReader(t.Prompt)
 	var stderr tail
 	cmd.Stderr = &stderr

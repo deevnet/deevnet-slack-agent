@@ -54,11 +54,12 @@ type fakeTurn struct {
 	err    error
 	resume string
 	auto   bool
+	called bool
 	wait   chan struct{}
 }
 
 func (f *fakeTurn) Turn(_ context.Context, in claude.TurnInput, on func(claude.Event)) (*claude.Result, error) {
-	f.resume, f.auto = in.Resume, in.Auto
+	f.resume, f.auto, f.called = in.Resume, in.Auto, true
 	if f.wait != nil {
 		<-f.wait
 	}
@@ -208,5 +209,41 @@ func TestManualTakesTheThreadBack(t *testing.T) {
 	}
 	if tu.resume != "" || tu.auto || len(sl.posts) != 1 || sl.posts[0] != manualText {
 		t.Fatalf("Claude ran, or no reply: posts = %v", sl.posts)
+	}
+}
+
+type fakeTerm struct {
+	held     bool
+	marked   int
+	released int
+}
+
+func (f *fakeTerm) Held() (time.Time, string, bool) {
+	return time.Date(2026, 12, 23, 14, 5, 0, 0, time.UTC), "/srv/dvnt", f.held
+}
+
+func (f *fakeTerm) SlackTurn() (func(), error) {
+	f.marked++
+	return func() { f.released++ }, nil
+}
+
+func TestATerminalSessionComesFirst(t *testing.T) {
+	sl, tm := &fakeSlack{}, &fakeTerm{held: true}
+	tu := &fakeTurn{result: ok("x")}
+	(&Sessions{Slack: sl, Claude: tu, Store: mapStore{}, Term: tm}).Handle(context.Background(), msg)
+	if tu.called {
+		t.Fatal("Claude ran while the terminal held its lock")
+	}
+	if !strings.Contains(sl.all(), "since 14:05, in /srv/dvnt") || sl.reactions[0] != "no_entry" {
+		t.Fatalf("thread shows %q, reactions %v", sl.all(), sl.reactions)
+	}
+}
+
+func TestASlackTurnIsMarkedWhileItRuns(t *testing.T) {
+	tm := &fakeTerm{}
+	tu := &fakeTurn{result: ok("x")}
+	(&Sessions{Slack: &fakeSlack{}, Claude: tu, Store: mapStore{}, Term: tm}).Handle(context.Background(), msg)
+	if !tu.called || tm.marked != 1 || tm.released != 1 {
+		t.Fatalf("called %v, marked %d, released %d", tu.called, tm.marked, tm.released)
 	}
 }
