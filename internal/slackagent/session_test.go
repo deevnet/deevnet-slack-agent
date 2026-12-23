@@ -56,7 +56,7 @@ type fakeTurn struct {
 	wait   chan struct{}
 }
 
-func (f *fakeTurn) Turn(_ context.Context, _, resume string, on func(claude.Event)) (*claude.Result, error) {
+func (f *fakeTurn) Turn(_ context.Context, _, resume, _ string, on func(claude.Event)) (*claude.Result, error) {
 	f.resume = resume
 	if f.wait != nil {
 		<-f.wait
@@ -117,7 +117,7 @@ func TestToolCallsAndDenialsAreShown(t *testing.T) {
 	tu := &fakeTurn{events: []claude.Event{{Kind: claude.KindTool, Text: "Read: /srv/dvnt/x"}}, result: res}
 	(&Sessions{Slack: sl, Claude: tu, Store: mapStore{}}).Handle(context.Background(), msg)
 	all := sl.all()
-	for _, want := range []string{"› Read: /srv/dvnt/x", "approvals aren't built yet", "• Bash: make deploy"} {
+	for _, want := range []string{"› Read: /srv/dvnt/x", "Not done in this turn", "• Bash: make deploy"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("thread lacks %q: %q", want, all)
 		}

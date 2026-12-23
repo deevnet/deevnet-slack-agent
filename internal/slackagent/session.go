@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/deevnet/deevnet-slack-agent/internal/claude"
@@ -20,7 +21,14 @@ type Poster interface {
 
 // Turner runs one turn of a Claude Code session.
 type Turner interface {
-	Turn(ctx context.Context, prompt, resume string, onEvent func(claude.Event)) (*claude.Result, error)
+	Turn(ctx context.Context, prompt, resume, turn string, onEvent func(claude.Event)) (*claude.Result, error)
+}
+
+// Turns is told where each turn runs, so its approval requests go to its
+// thread. asked is called when a request is posted there.
+type Turns interface {
+	Begin(turn, channel, thread string, asked func())
+	End(turn string)
 }
 
 // Store remembers each thread's session.
@@ -36,6 +44,7 @@ type Sessions struct {
 	Slack  Poster
 	Claude Turner
 	Store  Store
+	Turns  Turns            // nil: no approvals
 	Now    func() time.Time // for tests; time.Now if nil
 
 	busy sync.Mutex
@@ -57,8 +66,13 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 	}
 	resume, _ := s.Store.Get(m.Thread)
 	out := &stream{slack: s.Slack, ctx: ctx, channel: m.Channel, thread: m.Thread, now: s.Now}
+	turn := newID()
+	if s.Turns != nil {
+		s.Turns.Begin(turn, m.Channel, m.Thread, func() { out.asked.Store(true) })
+		defer s.Turns.End(turn)
+	}
 
-	res, err := s.Claude.Turn(ctx, m.Text, resume, func(ev claude.Event) {
+	res, err := s.Claude.Turn(ctx, m.Text, resume, turn, func(ev claude.Event) {
 		switch ev.Kind {
 		case claude.KindInit:
 			// Recorded at once, so the thread can be carried on even if
@@ -83,7 +97,7 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 		out.add(fmt.Sprintf("\n⚠ The turn ended with an error (%s).\n", res.Subtype))
 	}
 	if err == nil && len(res.Denials) > 0 {
-		out.add("\nRefused, because approvals aren't built yet:\n")
+		out.add("\nNot done in this turn:\n")
 		for _, d := range res.Denials {
 			out.add("• " + d + "\n")
 		}
@@ -112,6 +126,17 @@ type stream struct {
 	text    string // what that message should say
 	shown   string // what it says now
 	flushed time.Time
+
+	// asked is set when a question is posted in the thread: what comes after
+	// it goes in a new message below it, not into one above.
+	asked atomic.Bool
+}
+
+func (st *stream) breakIfAsked() {
+	if st.asked.Swap(false) {
+		st.flush()
+		st.ts, st.text, st.shown = "", "", ""
+	}
 }
 
 const (
@@ -127,6 +152,7 @@ func (st *stream) clock() time.Time {
 }
 
 func (st *stream) add(s string) {
+	st.breakIfAsked()
 	if st.text != "" && len(st.text)+len(s) > messageMax {
 		st.flush()
 		st.ts, st.text, st.shown = "", "", ""

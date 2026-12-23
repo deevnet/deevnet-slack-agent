@@ -49,8 +49,11 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
   approve. Each refusal has a test.
 - **An approval waits until it is answered.** It has no timeout. The prompt tool sends MCP
   progress while it waits, so the CLI does not drop it as idle.
-- **A deny stops Claude.** Its message tells Claude not to retry the step or work around it, to
-  post where it got to and to end its turn. The operator's optional reason goes with it.
+- **A deny stops Claude.** Its message tells Claude to use no more tools, not to retry the step
+  or work around it, to post where it got to and to end its turn. The operator's optional reason
+  goes with it. Every later request in that turn is denied without asking (`approval.AfterDeny`).
+- **Only the operator's press counts,** in the agent's channel. The approvals socket's directory
+  is 0700: it is what keeps anyone else on the Builder from answering.
 - **Codes and deny reasons go in forms, never in channel messages,** so they are not kept in the
   channel's history.
 - **The terminal comes first.** No Slack session starts while a terminal Claude Code session holds

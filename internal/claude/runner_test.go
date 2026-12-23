@@ -32,7 +32,7 @@ func read(t *testing.T, path string) string {
 func TestTurnRunsAndReports(t *testing.T) {
 	r, rec := fake(t)
 	var kinds []Kind
-	res, err := r.Turn(context.Background(), "say pong", "", func(e Event) { kinds = append(kinds, e.Kind) })
+	res, err := r.Turn(context.Background(), "say pong", "", "t-1", func(e Event) { kinds = append(kinds, e.Kind) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestTurnRunsAndReports(t *testing.T) {
 
 func TestArgsAreFixed(t *testing.T) {
 	r, rec := fake(t)
-	if _, err := r.Turn(context.Background(), "x", "s-old", func(Event) {}); err != nil {
+	if _, err := r.Turn(context.Background(), "x", "s-old", "t-1", func(Event) {}); err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Fields(read(t, rec+".args"))
@@ -68,7 +68,7 @@ func TestArgsAreFixed(t *testing.T) {
 func TestNoAPIKeyReachesTheCLI(t *testing.T) {
 	r, rec := fake(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api-test-not-a-key")
-	if _, err := r.Turn(context.Background(), "x", "", func(Event) {}); err != nil {
+	if _, err := r.Turn(context.Background(), "x", "", "t-1", func(Event) {}); err != nil {
 		t.Fatal(err)
 	}
 	got := read(t, rec+".env")
@@ -84,7 +84,7 @@ func TestTheTokenFileIsPassedAsTheOAuthToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.TokenFile = tok
-	if _, err := r.Turn(context.Background(), "x", "", func(Event) {}); err != nil {
+	if _, err := r.Turn(context.Background(), "x", "", "t-1", func(Event) {}); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, rec+".env"); !strings.Contains(got, "OAUTH=sk-ant-oat01-test-not-a-token") {
@@ -95,7 +95,7 @@ func TestTheTokenFileIsPassedAsTheOAuthToken(t *testing.T) {
 func TestAFailedRunIsAnError(t *testing.T) {
 	r, _ := fake(t)
 	t.Setenv("FAKE_CLAUDE_FAIL", "1")
-	_, err := r.Turn(context.Background(), "x", "", func(Event) {})
+	_, err := r.Turn(context.Background(), "x", "", "t-1", func(Event) {})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v, want one carrying stderr", err)
 	}
@@ -110,5 +110,30 @@ func TestTheRefusalsCoverVaultAndShares(t *testing.T) {
 	}
 	if args := Args(""); !slices.Contains(args, "--disallowedTools") || !slices.Contains(args, "Read(//**/vault*.yml)") {
 		t.Fatalf("a new session's args lack the refusals: %v", args)
+	}
+}
+
+func TestTheApprovalToolIsNamedForTheTurn(t *testing.T) {
+	r, rec := fake(t)
+	r.Approve = []string{"/usr/local/bin/deevnet-slack-agent", "mcp-approve", "-socket", "/run/x/approvals.sock"}
+	if _, err := r.Turn(context.Background(), "x", "", "t-42", func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(read(t, rec+".args")), "\n")
+	tool := slices.Index(args, "--permission-prompt-tool")
+	if tool < 0 || args[tool+1] != "mcp__deevnet-approve__approve" {
+		t.Fatalf("no prompt tool: %v", args)
+	}
+	if slices.Index(args, "--disallowedTools") < tool {
+		t.Errorf("the refusals must come last: %v", args)
+	}
+	cfg := args[slices.Index(args, "--mcp-config")+1]
+	for _, want := range []string{
+		`"command":"/usr/local/bin/deevnet-slack-agent"`,
+		`"args":["mcp-approve","-socket","/run/x/approvals.sock","-turn","t-42"]`,
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("--mcp-config lacks %s: %s", want, cfg)
+		}
 	}
 }

@@ -20,16 +20,26 @@ starts a Claude Code session in `/srv/dvnt`, and a reply in its thread carries i
 and a line for each tool it calls, stream into the thread. A ✅ means the turn finished and ⚠ means
 it didn't. One turn runs at a time.
 
-**Approvals are not built yet.** Each turn runs in the CLI's `default` permission mode, so anything
-your settings don't already allow is refused, and the thread lists what was. Reading a vault or
-shares file is refused always. Not built yet either: the lock that keeps a Slack session from
-starting while a terminal session runs, and the repository guard.
+**Approvals.** Each turn runs in the CLI's `default` permission mode. A step your settings don't
+already allow is posted in the thread with **Approve** and **Deny**, and waits until you answer,
+however long that takes. Only your presses count. **Deny** opens a form for an optional reason,
+which Claude sees but the channel doesn't. A deny stops Claude: it is told to use no more tools and
+to say where it got to, and anything else it asks in that turn is denied without asking you.
+
+Some steps are refused without asking, even if you would approve them: merging a pull request, and
+reading or touching a vault or shares file. The CLI is the prompt tool's client:
+`deevnet-slack-agent mcp-approve` is started for each turn and reaches the agent over a private
+Unix socket.
+
+Not built yet: the lock that keeps a Slack session from starting while a terminal session runs,
+the repository guard, and the session broker.
 
 ```bash
 deevnet-slack-agent -channel C… -operator U… \
   -app-token-file /path/to/xapp-token -bot-token-file /path/to/xoxb-token
 # optional: -claude-token-file (a `claude setup-token` token; default: your stored login),
-#           -workdir (default /srv/dvnt), -state-file (default ~/.local/state/deevnet-slack-agent/sessions.json)
+#           -workdir (default /srv/dvnt), -state-file (default ~/.local/state/deevnet-slack-agent/sessions.json),
+#           -socket (default $XDG_RUNTIME_DIR/deevnet-slack-agent/approvals.sock)
 ```
 
 Each token file holds one token and must be readable only by its owner (0600 or 0400). Under
