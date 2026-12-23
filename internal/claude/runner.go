@@ -26,6 +26,19 @@ type Runner struct {
 	// this binary with `mcp-approve -socket …`; each turn adds `-turn <id>`.
 	// Empty means no prompt tool: a step needing permission is refused.
 	Approve []string
+
+	// Hook is the command of the PreToolUse hook that refuses what is never
+	// allowed from Slack, such as this binary with `hook-refuse`. It runs on
+	// every turn, in every mode.
+	Hook []string
+}
+
+// TurnInput is one turn to run.
+type TurnInput struct {
+	Prompt string // sent on standard input
+	Resume string // the session to carry on; empty starts one
+	ID     string // names the turn to the prompt tool
+	Auto   bool   // run in the CLI's auto mode instead of default
 }
 
 // Refused are the deny rules every turn runs with: a vault file or a shares
@@ -41,11 +54,16 @@ var Refused = []string{
 }
 
 // Args are the CLI arguments for one turn. The permission mode is always
-// given, so a session never inherits a looser mode from the settings; the
-// refusals are always passed, last, since the flag takes a list; --bare never
-// is. extra goes before the refusals.
-func Args(resume string, extra ...string) []string {
-	a := []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "default"}
+// given, default unless the thread was put in auto mode, so a session never
+// inherits a mode from the settings; the refusals are always passed, last,
+// since the flag takes a list; --bare never is. extra goes before the
+// refusals.
+func Args(resume string, auto bool, extra ...string) []string {
+	mode := "default"
+	if auto {
+		mode = "auto"
+	}
+	a := []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", mode}
 	if resume != "" {
 		a = append(a, "--resume", resume)
 	}
@@ -67,6 +85,29 @@ func (r Runner) approveArgs(turn string) []string {
 	}
 	cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{approval.ServerName: server}})
 	return []string{"--mcp-config", string(cfg), "--permission-prompt-tool", approval.FullName}
+}
+
+// hookArgs adds the refusal hook as a settings layer of its own.
+func (r Runner) hookArgs() []string {
+	if len(r.Hook) == 0 {
+		return nil
+	}
+	quoted := make([]string, len(r.Hook))
+	for i, w := range r.Hook {
+		quoted[i] = shellQuote(w)
+	}
+	settings, _ := json.Marshal(map[string]any{"hooks": map[string]any{
+		"PreToolUse": []any{map[string]any{
+			"matcher": "*",
+			"hooks":   []any{map[string]any{"type": "command", "command": strings.Join(quoted, " ")}},
+		}},
+	}})
+	return []string{"--settings", string(settings)}
+}
+
+// shellQuote quotes a word for sh, which runs a hook's command.
+func shellQuote(w string) string {
+	return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
 }
 
 // env is the child's environment: the agent's own, without any API key, so a
@@ -91,11 +132,10 @@ func env(token string) []string {
 // ErrNoResult means the CLI ended without reporting how the turn went.
 var ErrNoResult = errors.New("claude ended without a result")
 
-// Turn runs one turn: prompt is sent on standard input (not as an argument,
-// so it is not in the process listing), and each event is passed to onEvent
-// as it arrives. resume is the session to carry on, or empty for a new one.
-// turn names this turn to the prompt tool.
-func (r Runner) Turn(ctx context.Context, prompt, resume, turn string, onEvent func(Event)) (*Result, error) {
+// Turn runs one turn: the prompt is sent on standard input (not as an
+// argument, so it is not in the process listing), and each event is passed to
+// onEvent as it arrives.
+func (r Runner) Turn(ctx context.Context, t TurnInput, onEvent func(Event)) (*Result, error) {
 	token := ""
 	if r.TokenFile != "" {
 		t, err := secret.ReadToken(r.TokenFile, "sk-ant-")
@@ -108,10 +148,10 @@ func (r Runner) Turn(ctx context.Context, prompt, resume, turn string, onEvent f
 	if bin == "" {
 		bin = "claude"
 	}
-	cmd := exec.CommandContext(ctx, bin, Args(resume, r.approveArgs(turn)...)...)
+	cmd := exec.CommandContext(ctx, bin, Args(t.Resume, t.Auto, append(r.hookArgs(), r.approveArgs(t.ID)...)...)...)
 	cmd.Dir = r.Dir
 	cmd.Env = env(token)
-	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Stdin = strings.NewReader(t.Prompt)
 	var stderr tail
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()

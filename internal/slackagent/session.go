@@ -21,20 +21,23 @@ type Poster interface {
 
 // Turner runs one turn of a Claude Code session.
 type Turner interface {
-	Turn(ctx context.Context, prompt, resume, turn string, onEvent func(claude.Event)) (*claude.Result, error)
+	Turn(ctx context.Context, t claude.TurnInput, onEvent func(claude.Event)) (*claude.Result, error)
 }
 
 // Turns is told where each turn runs, so its approval requests go to its
-// thread. asked is called when a request is posted there.
+// thread. asked is called when a request is posted there; auto when the
+// operator puts the thread in auto mode.
 type Turns interface {
-	Begin(turn, channel, thread string, asked func())
+	Begin(turn, channel, thread string, asked, auto func())
 	End(turn string)
 }
 
-// Store remembers each thread's session.
+// Store remembers each thread's session and mode.
 type Store interface {
 	Get(thread string) (string, bool)
 	Set(thread, session string) error
+	Auto(thread string) bool
+	SetAuto(thread string, auto bool) error
 }
 
 // Sessions is the handler that makes a thread a Claude Code session: the first
@@ -50,7 +53,10 @@ type Sessions struct {
 	busy sync.Mutex
 }
 
-const busyText = "Another turn is still running. Send this again when it has finished."
+const (
+	busyText   = "Another turn is still running. Send this again when it has finished."
+	manualText = "Back to manual: Claude asks before each step your settings don't allow."
+)
 
 func (s *Sessions) Handle(ctx context.Context, m Message) {
 	if !s.busy.TryLock() {
@@ -61,18 +67,43 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 	}
 	defer s.busy.Unlock()
 
-	if err := s.Slack.React(ctx, m.Channel, m.TS, "eyes"); err != nil {
-		log.Printf("slack: marking message %s: %v", m.TS, err)
+	if strings.EqualFold(strings.TrimSpace(m.Text), "manual") {
+		mark := "white_check_mark"
+		if err := s.Store.SetAuto(m.Thread, false); err != nil {
+			log.Printf("sessions: thread %s back to manual: %v", m.Thread, err)
+			mark = "warning"
+		} else if _, err := s.Slack.Post(ctx, m.Channel, m.Thread, manualText); err != nil {
+			log.Printf("slack: replying in thread %s: %v", m.Thread, err)
+		}
+		if err := s.Slack.React(ctx, m.Channel, m.TS, mark); err != nil {
+			log.Printf("slack: marking message %s: %v", m.TS, err)
+		}
+		return
+	}
+
+	auto := s.Store.Auto(m.Thread)
+	marks := []string{"eyes"}
+	if auto {
+		marks = append(marks, "robot_face") // this turn runs in auto mode
+	}
+	for _, r := range marks {
+		if err := s.Slack.React(ctx, m.Channel, m.TS, r); err != nil {
+			log.Printf("slack: marking message %s: %v", m.TS, err)
+		}
 	}
 	resume, _ := s.Store.Get(m.Thread)
 	out := &stream{slack: s.Slack, ctx: ctx, channel: m.Channel, thread: m.Thread, now: s.Now}
 	turn := newID()
 	if s.Turns != nil {
-		s.Turns.Begin(turn, m.Channel, m.Thread, func() { out.asked.Store(true) })
+		s.Turns.Begin(turn, m.Channel, m.Thread, func() { out.asked.Store(true) }, func() {
+			if err := s.Store.SetAuto(m.Thread, true); err != nil {
+				log.Printf("sessions: thread %s to auto mode: %v", m.Thread, err)
+			}
+		})
 		defer s.Turns.End(turn)
 	}
 
-	res, err := s.Claude.Turn(ctx, m.Text, resume, turn, func(ev claude.Event) {
+	res, err := s.Claude.Turn(ctx, claude.TurnInput{Prompt: m.Text, Resume: resume, ID: turn, Auto: auto}, func(ev claude.Event) {
 		switch ev.Kind {
 		case claude.KindInit:
 			// Recorded at once, so the thread can be carried on even if

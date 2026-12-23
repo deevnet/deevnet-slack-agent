@@ -67,12 +67,14 @@ const (
 	channel  = "C0TESTCHAN"
 )
 
+var autoOn bool
+
 func setup(t *testing.T) (*Approvals, *fakeAsking, *bool) {
 	t.Helper()
 	sl := newFakeAsking()
 	a := &Approvals{Slack: sl, Operator: operator, Channel: channel}
 	asked := false
-	a.Begin("t-1", channel, "100.1", func() { asked = true })
+	a.Begin("t-1", channel, "100.1", func() { asked = true }, func() { autoOn = true })
 	return a, sl, &asked
 }
 
@@ -251,10 +253,38 @@ func TestNothingMoreIsAskedAfterADeny(t *testing.T) {
 		t.Fatalf("%d questions posted, want 1", len(sl.asks))
 	}
 	// A new turn in the same thread is asked again.
-	a.Begin("t-2", channel, "100.1", func() {})
+	a.Begin("t-2", channel, "100.1", func() {}, func() {})
 	r := bashReq("make other")
 	r.Turn = "t-2"
 	if _, out := ask(t, a, sl, context.Background(), r); out == nil {
 		t.Fatal("no question for the next turn")
+	}
+}
+
+func TestApproveThenAuto(t *testing.T) {
+	autoOn = false
+	a, sl, _ := setup(t)
+	id, out := ask(t, a, sl, context.Background(), bashReq("make deploy"))
+	a.Interact(context.Background(), press(operator, actionAuto, id))
+	d := <-out
+	if d.Behavior != "allow" || len(d.UpdatedPermissions) != 1 || d.UpdatedPermissions[0].Mode != "auto" {
+		t.Fatalf("decision = %+v", d)
+	}
+	if !autoOn {
+		t.Fatal("the thread was not put in auto mode")
+	}
+	if _, settled, _ := sl.snapshot(); len(settled) != 1 || !strings.Contains(settled[0], "Auto mode") || !strings.Contains(settled[0], "`manual`") {
+		t.Fatalf("settled = %v", settled)
+	}
+}
+
+func TestAutoStillRefuses(t *testing.T) {
+	autoOn = false
+	a, sl, _ := setup(t)
+	if d := a.Ask(context.Background(), bashReq("gh pr merge 5")); d.Behavior != "deny" || autoOn {
+		t.Fatalf("decision = %+v", d)
+	}
+	if len(sl.asks) != 0 {
+		t.Fatal("a refused step was put to the operator")
 	}
 }

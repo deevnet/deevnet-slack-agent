@@ -43,17 +43,18 @@ type Approvals struct {
 type turnPlace struct {
 	channel, thread string
 	asked           func() // tells the turn's output to start a new message
+	auto            func() // puts the turn's thread in auto mode
 	denied          bool   // the operator denied a step: nothing more is asked
 }
 
 // Begin tells Approvals where a turn is, so its requests go to its thread.
-func (a *Approvals) Begin(turn, channel, thread string, asked func()) {
+func (a *Approvals) Begin(turn, channel, thread string, asked, auto func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.turns == nil {
 		a.turns = map[string]*turnPlace{}
 	}
-	a.turns[turn] = &turnPlace{channel: channel, thread: thread, asked: asked}
+	a.turns[turn] = &turnPlace{channel: channel, thread: thread, asked: asked, auto: auto}
 }
 
 // End forgets a turn; a request that arrives for it afterwards is denied.
@@ -65,6 +66,7 @@ func (a *Approvals) End(turn string) {
 
 const (
 	actionApprove = "approve"
+	actionAuto    = "approve-auto"
 	actionDeny    = "deny"
 	denyForm      = "deny-form"
 	reasonBlock   = "reason"
@@ -122,6 +124,11 @@ func (a *Approvals) Ask(ctx context.Context, r approval.Request) approval.Decisi
 	select {
 	case d := <-answer:
 		outcome := "✅ Approved: " + summary
+		if len(d.UpdatedPermissions) > 0 {
+			place.auto()
+			outcome = "✅ Approved: " + summary + "\n🤖 Auto mode for the rest of this thread: Claude asks only " +
+				"about what its classifier flags. Post `manual` to go back."
+		}
 		if d.Behavior != "allow" {
 			outcome = "🛑 Denied: " + summary // the reason, if any, stays out of the channel
 			a.mu.Lock()
@@ -157,6 +164,10 @@ func (a *Approvals) Interact(ctx context.Context, cb slack.InteractionCallback) 
 			switch act.ActionID {
 			case actionApprove:
 				if !a.answer(act.Value, approval.Allow()) {
+					a.stale(ctx, cb)
+				}
+			case actionAuto:
+				if !a.answer(act.Value, approval.AllowThenAuto()) {
 					a.stale(ctx, cb)
 				}
 			case actionDeny:
@@ -255,13 +266,14 @@ func newID() string {
 
 func (a SlackAPI) PostAsk(ctx context.Context, channel, thread, id, text string) (string, error) {
 	approve := slack.NewButtonBlockElement(actionApprove, id, slack.NewTextBlockObject(slack.PlainTextType, "Approve", false, false)).WithStyle(slack.StylePrimary)
+	auto := slack.NewButtonBlockElement(actionAuto, id, slack.NewTextBlockObject(slack.PlainTextType, "Approve, then auto", false, false))
 	deny := slack.NewButtonBlockElement(actionDeny, id, slack.NewTextBlockObject(slack.PlainTextType, "Deny", false, false)).WithStyle(slack.StyleDanger)
 	_, ts, err := a.API.PostMessageContext(ctx, channel,
 		slack.MsgOptionTS(thread),
 		slack.MsgOptionText("Claude is asking to run a step", false),
 		slack.MsgOptionBlocks(
 			slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, text, false, true), nil, nil),
-			slack.NewActionBlock("ask", approve, deny),
+			slack.NewActionBlock("ask", approve, auto, deny),
 		))
 	return ts, err
 }
