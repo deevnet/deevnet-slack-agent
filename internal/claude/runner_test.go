@@ -55,7 +55,7 @@ func TestArgsAreFixed(t *testing.T) {
 	if _, err := r.Turn(context.Background(), TurnInput{Prompt: "x", Resume: "s-old", ID: "t-1"}, func(Event) {}); err != nil {
 		t.Fatal(err)
 	}
-	args := strings.Fields(read(t, rec+".args"))
+	args := strings.Split(strings.TrimSpace(read(t, rec+".args")), "\n")
 	want := append([]string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "default", "--resume", "s-old", "--disallowedTools"}, Refused...)
 	if !slices.Equal(args, want) {
 		t.Fatalf("args = %v, want %v", args, want)

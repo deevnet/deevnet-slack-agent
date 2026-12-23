@@ -13,7 +13,27 @@ var (
 	secretFile = regexp.MustCompile(`(?i)vault[^\s/'"]*\.ya?ml|\.openbao/|shares[^\s/'"]*\.json|[^\s/'"]*-init\.json|ansible-vault\s+(view|decrypt|edit|rekey)`)
 	prMerge    = regexp.MustCompile(`(?i)\bgh\s+pr\s+merge\b|\bgh\s+api\b[^|;&]*pulls/[0-9]+/merge|\bgh\s+api\b[^|;&]*graphql[^|;&]*mergePullRequest`)
 	mergeTool  = regexp.MustCompile(`(?i)merge_?pull_?request|pull_?request_?merge`)
+	// The work-session kit (ADR-0060 §3): the broker's sealed credentials
+	// and state, systemd-creds, and the commands that hand out a secret.
+	// Claude asks for a session with its tools and never touches these.
+	kit = regexp.MustCompile(`\bsystemd-creds\b|/etc/credstore|/run/credentials/|/var/lib/deevnet-session-broker|deevnet-vault-pass|deevnet-session-broker\s+(share|vault-pass|reset|serve|totp-new)\b`)
+	// Becoming root: always put to the operator from Slack, auto mode too.
+	becomeRoot = regexp.MustCompile("(^|[\\s;&|(`])(sudo|pkexec|doas|run0|su)(\\s|$)")
 )
+
+// AskAlways reports whether a step is always put to the operator, whatever
+// the permission mode would do, and why.
+func AskAlways(tool string, input json.RawMessage) (string, bool) {
+	if tool != "Bash" {
+		return "", false
+	}
+	var in map[string]any
+	_ = json.Unmarshal(input, &in)
+	if cmd, _ := in["command"].(string); becomeRoot.MatchString(cmd) {
+		return "a command run as root is always put to the operator", true
+	}
+	return "", false
+}
 
 // pathFields are the input fields that name a file a tool would change.
 var pathFields = []string{"file_path", "notebook_path", "path"}
@@ -32,11 +52,16 @@ func Refuse(tool string, input json.RawMessage) (string, bool) {
 			return "merging a pull request", true
 		case secretFile.MatchString(cmd):
 			return "a shell command that names a vault or shares file", true
+		case kit.MatchString(cmd):
+			return "a shell command that touches the work-session kit", true
 		}
 	}
 	for _, f := range pathFields {
 		if p, ok := in[f].(string); ok && secretFile.MatchString(p) {
 			return "touching a vault or shares file", true
+		}
+		if p, ok := in[f].(string); ok && kit.MatchString(p) {
+			return "touching the work-session kit", true
 		}
 	}
 	return "", false

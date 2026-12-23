@@ -48,7 +48,12 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
   PreToolUse hook. Never drop either, and never pass an API key to the CLI (`env` strips them).
 - **The refusals are in code, in the hook and in the prompt tool, before any prompt is posted.**
   Merging a pull request (`gh pr merge`, the merge API) and reading a vault or shares file are
-  denied even if the operator would approve, and in auto mode too. Each refusal has a test.
+  denied even if the operator would approve, and in auto mode too. So is touching the work-session
+  kit: `systemd-creds`, the credstores, the broker's state, and the commands that hand out a secret.
+  Each refusal has a test. A command run as root (`sudo` and the like) is always put to the
+  operator: the hook answers "ask", which reaches the prompt tool in auto mode too.
+- **The deny list is also the operator's user-scope settings** (`deevnet-slack-agent deny-rules`,
+  merged into `~/.claude/settings.json` by the Builder role), so it holds at the terminal as well.
 - **An approval waits until it is answered.** It has no timeout. The prompt tool sends MCP
   progress while it waits, so the CLI does not drop it as idle.
 - **A deny stops Claude.** Its message tells Claude to use no more tools, not to retry the step

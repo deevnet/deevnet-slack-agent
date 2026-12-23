@@ -105,6 +105,16 @@ Claude has three tools, served beside the approval tool and allowed without a pr
   while it is sealed. Only Ansible's SSH uses that agent: `git push` keeps the operator's own.
 - **Off unless set up:** `-broker-socket /run/deevnet-session-broker/broker.sock` turns it on.
 
+### The deny rules
+
+Every turn passes `claude.Refused` as `--disallowedTools`: the vault and shares files, and the
+work-session kit (the credstores, `/run/credentials`, the broker's state, `systemd-creds`, and the
+broker commands that hand out a secret). The `hook-refuse` hook refuses the same in any shell
+command or edit, and puts every command run as root to the operator, in auto mode too.
+
+`deevnet-slack-agent deny-rules` prints the same list as a Claude Code settings file, for the
+Builder role to merge into the operator's user scope, so terminal sessions hold to it too.
+
 Not built yet: the broker's unit and kit enrollment in the Builder role.
 
 ```bash

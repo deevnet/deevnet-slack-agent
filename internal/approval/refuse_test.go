@@ -30,6 +30,14 @@ func TestRefused(t *testing.T) {
 		"ansible-vault decrypt": {"Bash", bash("ansible-vault  decrypt foo")},
 		"edit a vault":          {"Edit", json.RawMessage(`{"file_path":"/srv/dvnt/inv/group_vars/all/vault.yml"}`)},
 		"write a shares file":   {"Write", json.RawMessage(`{"file_path":"/tmp/x-shares.json"}`)},
+		"systemd-creds":         {"Bash", bash("sudo systemd-creds decrypt /etc/credstore.encrypted/vault-password -")},
+		"the credstore":         {"Bash", bash("ls -l /etc/credstore.encrypted/")},
+		"a unit's credentials":  {"Bash", bash("sudo cat /run/credentials/deevnet-session-broker.service/totp-secret")},
+		"the broker's state":    {"Edit", json.RawMessage(`{"file_path":"/var/lib/deevnet-session-broker/state.json"}`)},
+		"the vault-pass script": {"Bash", bash("/usr/local/bin/deevnet-vault-pass")},
+		"the share command":     {"Bash", bash("deevnet-session-broker  share")},
+		"a broker reset":        {"Bash", bash("sudo deevnet-session-broker reset")},
+		"a new TOTP secret":     {"Bash", bash("deevnet-session-broker totp-new > x")},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -52,6 +60,8 @@ func TestNotRefused(t *testing.T) {
 		"a playbook":            {"Bash", bash("ansible-playbook playbooks/certs.yml")},
 		"editing a normal file": {"Edit", json.RawMessage(`{"file_path":"/srv/dvnt/x/README.md"}`)},
 		"an MCP read":           {"mcp__deevnet-patch__patch_status", json.RawMessage(`{}`)},
+		"broker status":         {"Bash", bash("deevnet-session-broker status")},
+		"a session tool":        {"mcp__deevnet-approve__work_session_open", json.RawMessage(`{}`)},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -70,5 +80,18 @@ func TestDecisionShapes(t *testing.T) {
 	d := DeniedByOperator("wrong host")
 	if d.Behavior != "deny" || !strings.Contains(d.Message, "wrong host") || !strings.Contains(d.Message, "end your turn") {
 		t.Fatalf("deny = %+v", d)
+	}
+}
+
+func TestRootIsAlwaysAsked(t *testing.T) {
+	for _, cmd := range []string{"sudo dnf upgrade", "cd /x && sudo -n true", "echo hi; su - root", "pkexec ls", "run0 id", "x=$(sudo cat /etc/shadow)"} {
+		if _, ok := AskAlways("Bash", bash(cmd)); !ok {
+			t.Errorf("not asked: %s", cmd)
+		}
+	}
+	for _, cmd := range []string{"make sudoers-check", "grep -r pseudo .", "git log --author=su", "ls"} {
+		if why, ok := AskAlways("Bash", bash(cmd)); ok {
+			t.Errorf("asked %s: %s", cmd, why)
+		}
 	}
 }

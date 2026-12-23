@@ -47,6 +47,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-approve" {
 		os.Exit(mcpApprove(os.Args[2:], os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "deny-rules" {
+		// The deny list as a settings file, for the Builder role to merge
+		// into the operator's user scope.
+		os.Stdout.Write(claude.UserSettings())
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "terminal-lock" {
 		os.Exit(terminalLock(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}

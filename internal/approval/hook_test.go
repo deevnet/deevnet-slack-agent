@@ -73,3 +73,15 @@ func TestTheGuardIsAskedAfterTheRefusals(t *testing.T) {
 		t.Fatalf("a refusal went to the guard: asked %q", asked)
 	}
 }
+
+func TestTheHookPutsSudoToTheOperator(t *testing.T) {
+	got := runHook(t, `{"tool_name":"Bash","tool_input":{"command":"sudo systemctl restart nginx"}}`)
+	if got["hookSpecificOutput"]["permissionDecision"] != "ask" {
+		t.Fatalf("hook answered %v", got)
+	}
+	// A refusal wins over asking.
+	got = runHook(t, `{"tool_name":"Bash","tool_input":{"command":"sudo systemd-creds decrypt x -"}}`)
+	if got["hookSpecificOutput"]["permissionDecision"] != "deny" {
+		t.Fatalf("hook answered %v", got)
+	}
+}
