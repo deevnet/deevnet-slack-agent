@@ -5,8 +5,11 @@
 // authenticator code (ADR-0060).
 //
 // Built so far: the Slack connection, answering only the operator in the
-// agent's channel, and threads as sessions. Approvals are not built: a step
-// the permission settings do not allow is refused, and the thread says so.
+// agent's channel; threads as sessions; and approvals. The session broker is
+// not built yet.
+//
+// `deevnet-slack-agent mcp-approve` is the permission-prompt tool the claude
+// CLI starts for each turn; it forwards each request to the running agent.
 package main
 
 import (
@@ -24,6 +27,7 @@ import (
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/socketmode"
 
+	"github.com/deevnet/deevnet-slack-agent/internal/approval"
 	"github.com/deevnet/deevnet-slack-agent/internal/claude"
 	"github.com/deevnet/deevnet-slack-agent/internal/secret"
 	"github.com/deevnet/deevnet-slack-agent/internal/sessions"
@@ -32,7 +36,35 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mcp-approve" {
+		os.Exit(mcpApprove(os.Args[2:], os.Stderr))
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// mcpApprove serves the prompt tool on standard input and output, which
+// carry MCP: nothing else may be written to standard output.
+func mcpApprove(args []string, stderr io.Writer) int {
+	log.SetOutput(stderr)
+	log.SetFlags(0)
+	fs := flag.NewFlagSet("mcp-approve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	socket := fs.String("socket", "", "the agent's approvals socket")
+	turn := fs.String("turn", "", "the turn this tool serves")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *socket == "" || *turn == "" {
+		fmt.Fprintln(stderr, "mcp-approve: -socket and -turn are required")
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := approval.ServeStdio(ctx, *socket, *turn); err != nil && ctx.Err() == nil {
+		log.Printf("mcp-approve: %v", err)
+		return 1
+	}
+	return 0
 }
 
 // config is what run needs to connect. Tokens are named by file, never given.
@@ -43,6 +75,7 @@ type config struct {
 	claudeBinary    string
 	workDir         string
 	stateFile       string
+	socket          string
 	allowed         slackagent.Allowed
 }
 
@@ -79,17 +112,38 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	self, err := os.Executable()
+	if err != nil {
+		log.Printf("finding this program: %v", err)
+		return 1
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	api := slack.New(botToken, slack.OptionAppLevelToken(appToken))
 	sm := socketmode.New(api)
-	handler := &slackagent.Sessions{
-		Slack:  slackagent.SlackAPI{API: api},
-		Claude: claude.Runner{Binary: cfg.claudeBinary, Dir: cfg.workDir, TokenFile: cfg.claudeTokenFile},
-		Store:  store,
+	slackAPI := slackagent.SlackAPI{API: api}
+	approvals := &slackagent.Approvals{Slack: slackAPI, Operator: cfg.allowed.Operator, Channel: cfg.allowed.Channel}
+
+	l, err := approval.Listen(cfg.socket)
+	if err != nil {
+		log.Printf("approvals socket: %v", err)
+		return 1
 	}
-	err = slackagent.Run(ctx, sm, cfg.allowed, handler)
+	defer os.Remove(cfg.socket)
+	go approval.Serve(ctx, l, approvals)
+
+	handler := &slackagent.Sessions{
+		Slack: slackAPI,
+		Claude: claude.Runner{
+			Binary: cfg.claudeBinary, Dir: cfg.workDir, TokenFile: cfg.claudeTokenFile,
+			Approve: []string{self, "mcp-approve", "-socket", cfg.socket},
+		},
+		Store: store,
+		Turns: approvals,
+	}
+	err = slackagent.Run(ctx, sm, cfg.allowed, handler, approvals)
 	if err != nil && ctx.Err() == nil {
 		log.Printf("slack: %v", err)
 		return 1
@@ -101,6 +155,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 func parse(args []string, stderr io.Writer) (config, bool, error) {
 	credDir := os.Getenv("CREDENTIALS_DIRECTORY") // set by systemd's LoadCredential=
 	stateDir := os.Getenv("STATE_DIRECTORY")      // set by systemd's StateDirectory=
+	runDir := os.Getenv("RUNTIME_DIRECTORY")      // set by systemd's RuntimeDirectory=
+	if runDir == "" {
+		if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
+			runDir = filepath.Join(xdg, "deevnet-slack-agent")
+		} else {
+			runDir = filepath.Join(stateDir, "run") // made 0700 by approval.Listen
+		}
+	}
 	if stateDir == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			stateDir = filepath.Join(home, ".local", "state", "deevnet-slack-agent")
@@ -123,6 +185,7 @@ func parse(args []string, stderr io.Writer) (config, bool, error) {
 	fs.StringVar(&cfg.claudeBinary, "claude", "claude", "the Claude Code CLI")
 	fs.StringVar(&cfg.workDir, "workdir", "/srv/dvnt", "where sessions run")
 	fs.StringVar(&cfg.stateFile, "state-file", filepath.Join(stateDir, "sessions.json"), "which thread is which session")
+	fs.StringVar(&cfg.socket, "socket", filepath.Join(runDir, "approvals.sock"), "where the prompt tool reaches the agent")
 	fs.StringVar(&cfg.allowed.Channel, "channel", "", "the private channel's ID (C…)")
 	fs.StringVar(&cfg.allowed.Operator, "operator", "", "the operator's Slack user ID (U…)")
 	if err := fs.Parse(args); err != nil {

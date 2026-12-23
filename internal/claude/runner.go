@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/deevnet/deevnet-slack-agent/internal/approval"
 	"github.com/deevnet/deevnet-slack-agent/internal/secret"
 )
 
@@ -19,6 +21,11 @@ type Runner struct {
 	Binary    string // the claude CLI; "claude" if empty
 	Dir       string // where sessions run: the operator's working tree
 	TokenFile string // a `claude setup-token` token; empty uses the operator's stored login
+
+	// Approve is the command that serves the permission-prompt tool, such as
+	// this binary with `mcp-approve -socket …`; each turn adds `-turn <id>`.
+	// Empty means no prompt tool: a step needing permission is refused.
+	Approve []string
 }
 
 // Refused are the deny rules every turn runs with: a vault file or a shares
@@ -35,14 +42,31 @@ var Refused = []string{
 
 // Args are the CLI arguments for one turn. The permission mode is always
 // given, so a session never inherits a looser mode from the settings; the
-// refusals are always passed; --bare never is.
-func Args(resume string) []string {
+// refusals are always passed, last, since the flag takes a list; --bare never
+// is. extra goes before the refusals.
+func Args(resume string, extra ...string) []string {
 	a := []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "default"}
 	if resume != "" {
 		a = append(a, "--resume", resume)
 	}
+	a = append(a, extra...)
 	a = append(a, "--disallowedTools")
 	return append(a, Refused...)
+}
+
+// approveArgs names the prompt tool for one turn: an MCP server started from
+// r.Approve, tagged with the turn so the agent knows which thread asks.
+func (r Runner) approveArgs(turn string) []string {
+	if len(r.Approve) == 0 {
+		return nil
+	}
+	server := map[string]any{
+		"type":    "stdio",
+		"command": r.Approve[0],
+		"args":    append(append([]string{}, r.Approve[1:]...), "-turn", turn),
+	}
+	cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{approval.ServerName: server}})
+	return []string{"--mcp-config", string(cfg), "--permission-prompt-tool", approval.FullName}
 }
 
 // env is the child's environment: the agent's own, without any API key, so a
@@ -70,7 +94,8 @@ var ErrNoResult = errors.New("claude ended without a result")
 // Turn runs one turn: prompt is sent on standard input (not as an argument,
 // so it is not in the process listing), and each event is passed to onEvent
 // as it arrives. resume is the session to carry on, or empty for a new one.
-func (r Runner) Turn(ctx context.Context, prompt, resume string, onEvent func(Event)) (*Result, error) {
+// turn names this turn to the prompt tool.
+func (r Runner) Turn(ctx context.Context, prompt, resume, turn string, onEvent func(Event)) (*Result, error) {
 	token := ""
 	if r.TokenFile != "" {
 		t, err := secret.ReadToken(r.TokenFile, "sk-ant-")
@@ -83,7 +108,7 @@ func (r Runner) Turn(ctx context.Context, prompt, resume string, onEvent func(Ev
 	if bin == "" {
 		bin = "claude"
 	}
-	cmd := exec.CommandContext(ctx, bin, Args(resume)...)
+	cmd := exec.CommandContext(ctx, bin, Args(resume, r.approveArgs(turn)...)...)
 	cmd.Dir = r.Dir
 	cmd.Env = env(token)
 	cmd.Stdin = strings.NewReader(prompt)
