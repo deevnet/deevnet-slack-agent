@@ -58,8 +58,8 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
   is 0700: it is what keeps anyone else on the Builder from answering.
 - **Codes and deny reasons go in forms, never in channel messages,** so they are not kept in the
   channel's history.
-- **The terminal comes first.** No Slack session starts while a terminal Claude Code session holds
-  its lock, and a session leaves alone any repository that is dirty or on a branch it did not make.
+- **The terminal comes first.** No Slack turn starts while a terminal Claude Code session holds
+  its lock (`internal/termlock`; the hooks never fail a terminal session, they only report), and a session leaves alone any repository that is dirty or on a branch it did not make.
 - **Never call it "Claude Code".** Anthropic's branding rules for agents built on Claude do not
   allow the name. It is the Deevnet Agent in Slack.
 - **Standard library first.** Expected dependencies are a Slack client with Socket Mode and an MCP

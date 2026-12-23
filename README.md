@@ -36,15 +36,30 @@ before every tool call, in every mode, so auto mode doesn't loosen them. The CLI
 `deevnet-slack-agent mcp-approve` is started for each turn and reaches the agent over a private
 Unix socket.
 
-Not built yet: the lock that keeps a Slack session from starting while a terminal session runs,
-the repository guard, and the session broker.
+**The terminal comes first.** Two user-scope hooks keep a lock while a terminal Claude Code
+session runs, and a message that arrives meanwhile is answered ⛔ with when and where the terminal
+session started. A terminal session that starts during a Slack turn is warned in its first lines.
+The hooks, in `~/.claude/settings.json` (the Builder role installs them):
+
+```json
+"hooks": {
+  "SessionStart": [{"hooks": [{"type": "command", "command": "deevnet-slack-agent terminal-lock start"}]}],
+  "SessionEnd":   [{"hooks": [{"type": "command", "command": "deevnet-slack-agent terminal-lock end"}]}]
+}
+```
+
+A Slack turn's own CLI is marked (`DEEVNET_SLACK_TURN`), so the hooks leave it alone. A lock
+names the `claude` process and its start time, so one left by a session that died is ignored.
+
+Not built yet: the repository guard and the session broker.
 
 ```bash
 deevnet-slack-agent -channel C… -operator U… \
   -app-token-file /path/to/xapp-token -bot-token-file /path/to/xoxb-token
 # optional: -claude-token-file (a `claude setup-token` token; default: your stored login),
 #           -workdir (default /srv/dvnt), -state-file (default ~/.local/state/deevnet-slack-agent/sessions.json),
-#           -socket (default $XDG_RUNTIME_DIR/deevnet-slack-agent/approvals.sock)
+#           -socket (default $XDG_RUNTIME_DIR/deevnet-slack-agent/approvals.sock),
+#           -lock-dir (default ~/.local/state/deevnet-slack-agent/terminal)
 ```
 
 Each token file holds one token and must be readable only by its owner (0600 or 0400). Under

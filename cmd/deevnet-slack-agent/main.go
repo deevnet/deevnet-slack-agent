@@ -12,6 +12,8 @@
 // CLI starts for each turn; it forwards each request to the running agent.
 // `deevnet-slack-agent hook-refuse` is the PreToolUse hook every turn runs
 // with, which refuses what is never allowed from Slack, in every mode.
+// `deevnet-slack-agent terminal-lock start|end` are the user-scope
+// SessionStart and SessionEnd hooks that keep the terminal first.
 package main
 
 import (
@@ -25,6 +27,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/socketmode"
@@ -34,12 +37,16 @@ import (
 	"github.com/deevnet/deevnet-slack-agent/internal/secret"
 	"github.com/deevnet/deevnet-slack-agent/internal/sessions"
 	"github.com/deevnet/deevnet-slack-agent/internal/slackagent"
+	"github.com/deevnet/deevnet-slack-agent/internal/termlock"
 	"github.com/deevnet/deevnet-slack-agent/internal/version"
 )
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-approve" {
 		os.Exit(mcpApprove(os.Args[2:], os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "terminal-lock" {
+		os.Exit(terminalLock(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "hook-refuse" {
 		if err := approval.Hook(os.Stdin, os.Stdout); err != nil {
@@ -50,6 +57,45 @@ func main() {
 	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
+
+// terminalLock runs as a session hook. It never fails the session: a problem
+// is reported on standard error and the hook exits 0, so a broken lock never
+// stops the operator working at the terminal.
+func terminalLock(args []string, in io.Reader, out, stderr io.Writer) int {
+	fs := flag.NewFlagSet("terminal-lock", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", termlock.DefaultDir(), "where locks are kept")
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "terminal-lock: start or end")
+		return 0
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return 0
+	}
+	var err error
+	switch args[0] {
+	case "start":
+		err = termlock.HookStart(*dir, in, out)
+	case "end":
+		err = termlock.HookEnd(*dir, in)
+	default:
+		err = fmt.Errorf("unknown action %q", args[0])
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "deevnet-slack-agent terminal-lock:", err)
+	}
+	return 0
+}
+
+// terminal adapts the lock directory to slackagent.Terminal.
+type terminal struct{ dir string }
+
+func (t terminal) Held() (time.Time, string, bool) {
+	l, ok := termlock.Held(t.dir)
+	return l.Since, l.Dir, ok
+}
+
+func (t terminal) SlackTurn() (func(), error) { return termlock.SlackTurn(t.dir) }
 
 // mcpApprove serves the prompt tool on standard input and output, which
 // carry MCP: nothing else may be written to standard output.
@@ -85,6 +131,7 @@ type config struct {
 	workDir         string
 	stateFile       string
 	socket          string
+	lockDir         string
 	allowed         slackagent.Allowed
 }
 
@@ -152,6 +199,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		},
 		Store: store,
 		Turns: approvals,
+		Term:  terminal{cfg.lockDir},
 	}
 	err = slackagent.Run(ctx, sm, cfg.allowed, handler, approvals)
 	if err != nil && ctx.Err() == nil {
@@ -195,6 +243,7 @@ func parse(args []string, stderr io.Writer) (config, bool, error) {
 	fs.StringVar(&cfg.claudeBinary, "claude", "claude", "the Claude Code CLI")
 	fs.StringVar(&cfg.workDir, "workdir", "/srv/dvnt", "where sessions run")
 	fs.StringVar(&cfg.stateFile, "state-file", filepath.Join(stateDir, "sessions.json"), "which thread is which session")
+	fs.StringVar(&cfg.lockDir, "lock-dir", termlock.DefaultDir(), "where terminal sessions' locks are kept")
 	fs.StringVar(&cfg.socket, "socket", filepath.Join(runDir, "approvals.sock"), "where the prompt tool reaches the agent")
 	fs.StringVar(&cfg.allowed.Channel, "channel", "", "the private channel's ID (C…)")
 	fs.StringVar(&cfg.allowed.Operator, "operator", "", "the operator's Slack user ID (U…)")

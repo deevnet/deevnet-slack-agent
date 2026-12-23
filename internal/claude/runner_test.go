@@ -164,3 +164,14 @@ func TestATurnIsInDefaultModeUnlessAuto(t *testing.T) {
 		t.Fatalf("args = %v", a)
 	}
 }
+
+func TestTheCLIIsMarkedAsASlackTurn(t *testing.T) {
+	r, rec := fake(t)
+	t.Setenv(SlackEnv, "t-forged")
+	if _, err := r.Turn(context.Background(), TurnInput{Prompt: "x", ID: "t-9"}, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, rec+".env"); !strings.Contains(got, "TURN=t-9\n") {
+		t.Fatalf("env = %q", got)
+	}
+}
