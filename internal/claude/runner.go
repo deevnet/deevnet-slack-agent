@@ -31,6 +31,11 @@ type Runner struct {
 	// allowed from Slack, such as this binary with `hook-refuse`. It runs on
 	// every turn, in every mode.
 	Hook []string
+
+	// Env is added to every turn's environment: the session broker's vault
+	// password script and SSH agent, so a playbook can use an open work
+	// session (ADR-0060 §2).
+	Env []string
 }
 
 // TurnInput is one turn to run.
@@ -85,7 +90,10 @@ func (r Runner) approveArgs(turn string) []string {
 		"args":    append(append([]string{}, r.Approve[1:]...), "-turn", turn),
 	}
 	cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{approval.ServerName: server}})
-	return []string{"--mcp-config", string(cfg), "--permission-prompt-tool", approval.FullName}
+	// The work-session tools need no approval: the code form is their
+	// confirmation.
+	out := []string{"--mcp-config", string(cfg), "--permission-prompt-tool", approval.FullName, "--allowedTools"}
+	return append(out, approval.WorkToolNames()...)
 }
 
 // hookArgs adds the refusal hook as a settings layer of its own.
@@ -166,7 +174,7 @@ func (r Runner) Turn(ctx context.Context, t TurnInput, onEvent func(Event)) (*Re
 	}
 	cmd := exec.CommandContext(ctx, bin, Args(t.Resume, t.Auto, append(r.hookArgs(), r.approveArgs(t.ID)...)...)...)
 	cmd.Dir = r.Dir
-	cmd.Env = env(token, t.ID, t.Thread)
+	cmd.Env = append(env(token, t.ID, t.Thread), r.Env...)
 	cmd.Stdin = strings.NewReader(t.Prompt)
 	var stderr tail
 	cmd.Stderr = &stderr
