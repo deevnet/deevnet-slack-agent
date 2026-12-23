@@ -32,7 +32,7 @@ func read(t *testing.T, path string) string {
 func TestTurnRunsAndReports(t *testing.T) {
 	r, rec := fake(t)
 	var kinds []Kind
-	res, err := r.Turn(context.Background(), "say pong", "", "t-1", func(e Event) { kinds = append(kinds, e.Kind) })
+	res, err := r.Turn(context.Background(), TurnInput{Prompt: "say pong", Resume: "", ID: "t-1"}, func(e Event) { kinds = append(kinds, e.Kind) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestTurnRunsAndReports(t *testing.T) {
 
 func TestArgsAreFixed(t *testing.T) {
 	r, rec := fake(t)
-	if _, err := r.Turn(context.Background(), "x", "s-old", "t-1", func(Event) {}); err != nil {
+	if _, err := r.Turn(context.Background(), TurnInput{Prompt: "x", Resume: "s-old", ID: "t-1"}, func(Event) {}); err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Fields(read(t, rec+".args"))
@@ -68,7 +68,7 @@ func TestArgsAreFixed(t *testing.T) {
 func TestNoAPIKeyReachesTheCLI(t *testing.T) {
 	r, rec := fake(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api-test-not-a-key")
-	if _, err := r.Turn(context.Background(), "x", "", "t-1", func(Event) {}); err != nil {
+	if _, err := r.Turn(context.Background(), TurnInput{Prompt: "x", Resume: "", ID: "t-1"}, func(Event) {}); err != nil {
 		t.Fatal(err)
 	}
 	got := read(t, rec+".env")
@@ -84,7 +84,7 @@ func TestTheTokenFileIsPassedAsTheOAuthToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.TokenFile = tok
-	if _, err := r.Turn(context.Background(), "x", "", "t-1", func(Event) {}); err != nil {
+	if _, err := r.Turn(context.Background(), TurnInput{Prompt: "x", Resume: "", ID: "t-1"}, func(Event) {}); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, rec+".env"); !strings.Contains(got, "OAUTH=sk-ant-oat01-test-not-a-token") {
@@ -95,7 +95,7 @@ func TestTheTokenFileIsPassedAsTheOAuthToken(t *testing.T) {
 func TestAFailedRunIsAnError(t *testing.T) {
 	r, _ := fake(t)
 	t.Setenv("FAKE_CLAUDE_FAIL", "1")
-	_, err := r.Turn(context.Background(), "x", "", "t-1", func(Event) {})
+	_, err := r.Turn(context.Background(), TurnInput{Prompt: "x", Resume: "", ID: "t-1"}, func(Event) {})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v, want one carrying stderr", err)
 	}
@@ -108,7 +108,7 @@ func TestTheRefusalsCoverVaultAndShares(t *testing.T) {
 			t.Errorf("Refused lacks %s or %s", rel, abs)
 		}
 	}
-	if args := Args(""); !slices.Contains(args, "--disallowedTools") || !slices.Contains(args, "Read(//**/vault*.yml)") {
+	if args := Args("", false); !slices.Contains(args, "--disallowedTools") || !slices.Contains(args, "Read(//**/vault*.yml)") {
 		t.Fatalf("a new session's args lack the refusals: %v", args)
 	}
 }
@@ -116,7 +116,7 @@ func TestTheRefusalsCoverVaultAndShares(t *testing.T) {
 func TestTheApprovalToolIsNamedForTheTurn(t *testing.T) {
 	r, rec := fake(t)
 	r.Approve = []string{"/usr/local/bin/deevnet-slack-agent", "mcp-approve", "-socket", "/run/x/approvals.sock"}
-	if _, err := r.Turn(context.Background(), "x", "", "t-42", func(Event) {}); err != nil {
+	if _, err := r.Turn(context.Background(), TurnInput{Prompt: "x", Resume: "", ID: "t-42"}, func(Event) {}); err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Split(strings.TrimSpace(read(t, rec+".args")), "\n")
@@ -135,5 +135,32 @@ func TestTheApprovalToolIsNamedForTheTurn(t *testing.T) {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("--mcp-config lacks %s: %s", want, cfg)
 		}
+	}
+}
+
+func TestAutoModeAndTheHook(t *testing.T) {
+	r, rec := fake(t)
+	r.Hook = []string{"/opt/it's here/deevnet-slack-agent", "hook-refuse"}
+	if _, err := r.Turn(context.Background(), TurnInput{Prompt: "x", ID: "t-1", Auto: true}, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(read(t, rec+".args")), "\n")
+	mode := slices.Index(args, "--permission-mode")
+	if args[mode+1] != "auto" {
+		t.Fatalf("mode = %s", args[mode+1])
+	}
+	settings := args[slices.Index(args, "--settings")+1]
+	want := `"command":"'/opt/it'\\''s here/deevnet-slack-agent' 'hook-refuse'"`
+	if !strings.Contains(settings, want) || !strings.Contains(settings, `"PreToolUse"`) || !strings.Contains(settings, `"matcher":"*"`) {
+		t.Fatalf("settings = %s, want %s", settings, want)
+	}
+	if slices.Index(args, "--disallowedTools") < slices.Index(args, "--settings") {
+		t.Fatal("the refusals must come last")
+	}
+}
+
+func TestATurnIsInDefaultModeUnlessAuto(t *testing.T) {
+	if a := Args("", false); a[slices.Index(a, "--permission-mode")+1] != "default" {
+		t.Fatalf("args = %v", a)
 	}
 }

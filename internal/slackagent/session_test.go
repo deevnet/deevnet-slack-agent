@@ -53,11 +53,12 @@ type fakeTurn struct {
 	result *claude.Result
 	err    error
 	resume string
+	auto   bool
 	wait   chan struct{}
 }
 
-func (f *fakeTurn) Turn(_ context.Context, _, resume, _ string, on func(claude.Event)) (*claude.Result, error) {
-	f.resume = resume
+func (f *fakeTurn) Turn(_ context.Context, in claude.TurnInput, on func(claude.Event)) (*claude.Result, error) {
+	f.resume, f.auto = in.Resume, in.Auto
 	if f.wait != nil {
 		<-f.wait
 	}
@@ -71,6 +72,15 @@ type mapStore map[string]string
 
 func (m mapStore) Get(t string) (string, bool) { v, ok := m[t]; return v, ok }
 func (m mapStore) Set(t, s string) error       { m[t] = s; return nil }
+func (m mapStore) Auto(t string) bool          { return m["auto:"+t] == "yes" }
+func (m mapStore) SetAuto(t string, on bool) error {
+	if on {
+		m["auto:"+t] = "yes"
+	} else {
+		delete(m, "auto:"+t)
+	}
+	return nil
+}
 
 var msg = Message{Channel: "C0TESTCHAN", TS: "100.1", Thread: "100.1", Text: "hi"}
 
@@ -172,5 +182,31 @@ func TestLongOutputIsSplitIntoMessages(t *testing.T) {
 		if len(p) > messageMax {
 			t.Fatalf("a message is %d bytes", len(p))
 		}
+	}
+}
+
+func TestAnAutoThreadRunsInAutoMode(t *testing.T) {
+	sl, st := &fakeSlack{}, mapStore{"auto:100.1": "yes"}
+	tu := &fakeTurn{result: ok("x")}
+	(&Sessions{Slack: sl, Claude: tu, Store: st}).Handle(context.Background(), msg)
+	if !tu.auto {
+		t.Fatal("the turn did not run in auto mode")
+	}
+	if strings.Join(sl.reactions, ",") != "eyes,robot_face,white_check_mark" {
+		t.Fatalf("reactions = %v", sl.reactions)
+	}
+}
+
+func TestManualTakesTheThreadBack(t *testing.T) {
+	sl, st := &fakeSlack{}, mapStore{"auto:100.1": "yes"}
+	tu := &fakeTurn{result: ok("x")}
+	m := msg
+	m.Text = " Manual "
+	(&Sessions{Slack: sl, Claude: tu, Store: st}).Handle(context.Background(), m)
+	if st.Auto("100.1") {
+		t.Fatal("still in auto mode")
+	}
+	if tu.resume != "" || tu.auto || len(sl.posts) != 1 || sl.posts[0] != manualText {
+		t.Fatalf("Claude ran, or no reply: posts = %v", sl.posts)
 	}
 }

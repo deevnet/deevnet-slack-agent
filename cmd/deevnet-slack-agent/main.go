@@ -10,6 +10,8 @@
 //
 // `deevnet-slack-agent mcp-approve` is the permission-prompt tool the claude
 // CLI starts for each turn; it forwards each request to the running agent.
+// `deevnet-slack-agent hook-refuse` is the PreToolUse hook every turn runs
+// with, which refuses what is never allowed from Slack, in every mode.
 package main
 
 import (
@@ -38,6 +40,13 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-approve" {
 		os.Exit(mcpApprove(os.Args[2:], os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "hook-refuse" {
+		if err := approval.Hook(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "hook-refuse:", err)
+			os.Exit(2) // exit 2 blocks the step: fail closed
+		}
+		os.Exit(0)
 	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -139,6 +148,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Claude: claude.Runner{
 			Binary: cfg.claudeBinary, Dir: cfg.workDir, TokenFile: cfg.claudeTokenFile,
 			Approve: []string{self, "mcp-approve", "-socket", cfg.socket},
+			Hook:    []string{self, "hook-refuse"},
 		},
 		Store: store,
 		Turns: approvals,

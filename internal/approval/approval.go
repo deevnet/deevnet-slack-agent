@@ -19,13 +19,31 @@ type Request struct {
 // Decision is the prompt tool's answer, in the shape the CLI wants back:
 // {"behavior":"allow"} or {"behavior":"deny","message":"…"}.
 type Decision struct {
-	Behavior     string          `json:"behavior"`
-	Message      string          `json:"message,omitempty"`
-	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
+	Behavior           string          `json:"behavior"`
+	Message            string          `json:"message,omitempty"`
+	UpdatedInput       json.RawMessage `json:"updatedInput,omitempty"`
+	UpdatedPermissions []Permission    `json:"updatedPermissions,omitempty"`
+}
+
+// Permission is a change to the turn's permissions that comes with an allow.
+type Permission struct {
+	Type        string `json:"type"`
+	Mode        string `json:"mode,omitempty"`
+	Destination string `json:"destination,omitempty"`
 }
 
 // Allow lets the step run as Claude asked.
 func Allow() Decision { return Decision{Behavior: "allow"} }
+
+// AllowThenAuto lets the step run and puts the rest of the turn in the CLI's
+// auto mode, where its classifier decides what needs asking. The refusals
+// still hold: they are a hook, which runs in every mode. Checked against the
+// CLI 2026-12-23: after this answer, later steps in the turn were not asked.
+func AllowThenAuto() Decision {
+	d := Allow()
+	d.UpdatedPermissions = []Permission{{Type: "setMode", Mode: "auto", Destination: "session"}}
+	return d
+}
 
 // Deny stops the step and tells Claude why.
 func Deny(message string) Decision { return Decision{Behavior: "deny", Message: message} }

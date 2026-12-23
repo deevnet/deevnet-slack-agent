@@ -26,8 +26,13 @@ however long that takes. Only your presses count. **Deny** opens a form for an o
 which Claude sees but the channel doesn't. A deny stops Claude: it is told to use no more tools and
 to say where it got to, and anything else it asks in that turn is denied without asking you.
 
+**Approve, then auto** approves the step and puts the rest of the thread in the CLI's auto mode,
+where its classifier lets routine steps run and asks only about what it flags. Each turn in auto
+mode is marked 🤖. Post `manual` in the thread to go back. A new thread starts in manual.
+
 Some steps are refused without asking, even if you would approve them: merging a pull request, and
-reading or touching a vault or shares file. The CLI is the prompt tool's client:
+reading or touching a vault or shares file. The refusals are a hook (`deevnet-slack-agent hook-refuse`) that runs
+before every tool call, in every mode, so auto mode doesn't loosen them. The CLI is the prompt tool's client:
 `deevnet-slack-agent mcp-approve` is started for each turn and reaches the agent over a private
 Unix socket.
 

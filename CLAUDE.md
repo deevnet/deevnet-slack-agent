@@ -42,11 +42,13 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
   show in a process listing. Never log a Slack event whole: it can carry a verification token.
 - **One user, one channel.** A message from anyone but the configured Slack user ID, or outside the
   configured channel, is ignored without a reply.
-- **Every turn runs in `--permission-mode default` with `claude.Refused` as `--disallowedTools`.**
-  Never drop either, and never pass an API key to the CLI (`env` strips them).
-- **The refusals are in code, before any prompt is posted.** Merging a pull request (`gh pr
-  merge`, the merge API) and reading a vault or shares file are denied even if the operator would
-  approve. Each refusal has a test.
+- **Every turn gives `--permission-mode` explicitly:** `default`, or `auto` only for a thread the
+  operator put in auto mode with *Approve, then auto* (until they post `manual`). Never any other
+  mode. Every turn also passes `claude.Refused` as `--disallowedTools` and the `hook-refuse`
+  PreToolUse hook. Never drop either, and never pass an API key to the CLI (`env` strips them).
+- **The refusals are in code, in the hook and in the prompt tool, before any prompt is posted.**
+  Merging a pull request (`gh pr merge`, the merge API) and reading a vault or shares file are
+  denied even if the operator would approve, and in auto mode too. Each refusal has a test.
 - **An approval waits until it is answered.** It has no timeout. The prompt tool sends MCP
   progress while it waits, so the CLI does not drop it as idle.
 - **A deny stops Claude.** Its message tells Claude to use no more tools, not to retry the step

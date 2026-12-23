@@ -43,3 +43,41 @@ func TestACorruptStoreIsAnError(t *testing.T) {
 		t.Fatal("opened a corrupt store")
 	}
 }
+
+func TestAutoIsKeptPerThread(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sessions.json")
+	s, _ := Open(p)
+	if err := s.SetAuto("100.1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set("100.1", "s-1"); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s2.Auto("100.1") || s2.Auto("200.1") {
+		t.Fatal("auto mode not kept per thread")
+	}
+	if id, _ := s2.Get("100.1"); id != "s-1" {
+		t.Fatalf("session = %q", id)
+	}
+	if err := s2.SetAuto("100.1", false); err != nil || s2.Auto("100.1") {
+		t.Fatal("could not go back to manual")
+	}
+}
+
+func TestTheFirstFormatStillReads(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sessions.json")
+	if err := os.WriteFile(p, []byte(`{"100.1": "s-old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := s.Get("100.1"); !ok || id != "s-old" || s.Auto("100.1") {
+		t.Fatalf("got %q %v", id, ok)
+	}
+}

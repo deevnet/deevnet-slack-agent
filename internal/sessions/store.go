@@ -1,6 +1,7 @@
 // Package sessions remembers which Claude Code session each Slack thread is,
-// in one small JSON file, so a thread can be carried on after the agent
-// restarts. It holds IDs only, never anything said in a session.
+// and whether the operator put it in auto mode, in one small JSON file, so a
+// thread can be carried on after the agent restarts. It holds IDs and the
+// mode only, never anything said in a session.
 package sessions
 
 import (
@@ -13,16 +14,33 @@ import (
 	"sync"
 )
 
-// Store maps a thread's timestamp to its session ID.
+// Thread is what is kept for one thread.
+type Thread struct {
+	Session string `json:"session,omitempty"`
+	Auto    bool   `json:"auto,omitempty"`
+}
+
+// UnmarshalJSON also reads the first format, a bare session ID.
+func (t *Thread) UnmarshalJSON(b []byte) error {
+	var id string
+	if json.Unmarshal(b, &id) == nil {
+		*t = Thread{Session: id}
+		return nil
+	}
+	type plain Thread
+	return json.Unmarshal(b, (*plain)(t))
+}
+
+// Store maps a thread's timestamp to what is kept for it.
 type Store struct {
 	path string
 	mu   sync.Mutex
-	m    map[string]string
+	m    map[string]Thread
 }
 
 // Open reads the store at path, or starts an empty one if there is none.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, m: map[string]string{}}
+	s := &Store{path: path, m: map[string]Thread{}}
 	b, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -40,18 +58,40 @@ func Open(path string) (*Store, error) {
 func (s *Store) Get(thread string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id, ok := s.m[thread]
-	return id, ok
+	t, ok := s.m[thread]
+	return t.Session, ok && t.Session != ""
 }
 
 // Set records a thread's session and writes the store.
 func (s *Store) Set(thread, session string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.m[thread] == session {
+	t := s.m[thread]
+	if t.Session == session {
 		return nil
 	}
-	s.m[thread] = session
+	t.Session = session
+	s.m[thread] = t
+	return s.write()
+}
+
+// Auto reports whether a thread is in auto mode.
+func (s *Store) Auto(thread string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.m[thread].Auto
+}
+
+// SetAuto puts a thread in auto mode, or back to asking, and writes the store.
+func (s *Store) SetAuto(thread string, auto bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.m[thread]
+	if t.Auto == auto {
+		return nil
+	}
+	t.Auto = auto
+	s.m[thread] = t
 	return s.write()
 }
 
