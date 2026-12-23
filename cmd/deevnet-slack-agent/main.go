@@ -156,6 +156,9 @@ type config struct {
 	socket          string
 	lockDir         string
 	guardDir        string
+	brokerSocket    string // empty: work sessions are not set up
+	agentSocket     string
+	vaultPass       string
 	allowed         slackagent.Allowed
 }
 
@@ -205,6 +208,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	sm := socketmode.New(api)
 	slackAPI := slackagent.SlackAPI{API: api}
 	approvals := &slackagent.Approvals{Slack: slackAPI, Operator: cfg.allowed.Operator, Channel: cfg.allowed.Channel}
+	var turnEnv []string
+	if cfg.brokerSocket != "" {
+		approvals.Broker = slackagent.BrokerClient{Socket: cfg.brokerSocket}
+		turnEnv = []string{
+			"ANSIBLE_VAULT_PASSWORD_FILE=" + cfg.vaultPass,
+			// Only Ansible's SSH uses the broker's agent: git and gh keep
+			// the operator's own.
+			"ANSIBLE_SSH_EXTRA_ARGS=-o IdentityAgent=" + cfg.agentSocket,
+			"DEEVNET_BROKER_SOCKET=" + cfg.brokerSocket,
+		}
+	}
 
 	l, err := approval.Listen(cfg.socket)
 	if err != nil {
@@ -212,7 +226,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer os.Remove(cfg.socket)
-	go approval.Serve(ctx, l, approvals)
+	go approval.Serve(ctx, l, approvals, approvals)
 
 	handler := &slackagent.Sessions{
 		Slack: slackAPI,
@@ -220,6 +234,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Binary: cfg.claudeBinary, Dir: cfg.workDir, TokenFile: cfg.claudeTokenFile,
 			Approve: []string{self, "mcp-approve", "-socket", cfg.socket},
 			Hook:    []string{self, "hook-refuse", "-guard-dir", cfg.guardDir},
+			Env:     turnEnv,
 		},
 		Store: store,
 		Turns: approvals,
@@ -268,6 +283,9 @@ func parse(args []string, stderr io.Writer) (config, bool, error) {
 	fs.StringVar(&cfg.workDir, "workdir", "/srv/dvnt", "where sessions run")
 	fs.StringVar(&cfg.stateFile, "state-file", filepath.Join(stateDir, "sessions.json"), "which thread is which session")
 	fs.StringVar(&cfg.guardDir, "guard-dir", filepath.Join(stateDir, "guard"), "where the repository guard keeps what each thread owns")
+	fs.StringVar(&cfg.brokerSocket, "broker-socket", "", "the session broker's socket; empty leaves work sessions off")
+	fs.StringVar(&cfg.agentSocket, "broker-agent-socket", "/run/deevnet-session-broker/ssh-agent.sock", "the session broker's SSH agent, for the turns' playbooks")
+	fs.StringVar(&cfg.vaultPass, "vault-pass", "/usr/local/bin/deevnet-vault-pass", "the broker's vault password script, for the turns' playbooks")
 	fs.StringVar(&cfg.lockDir, "lock-dir", termlock.DefaultDir(), "where terminal sessions' locks are kept")
 	fs.StringVar(&cfg.socket, "socket", filepath.Join(runDir, "approvals.sock"), "where the prompt tool reaches the agent")
 	fs.StringVar(&cfg.allowed.Channel, "channel", "", "the private channel's ID (C…)")

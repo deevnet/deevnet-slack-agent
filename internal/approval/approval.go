@@ -11,6 +11,7 @@ import "encoding/json"
 // prompt tool, with the turn it belongs to.
 type Request struct {
 	Turn      string          `json:"turn"`
+	Kind      string          `json:"kind,omitempty"` // empty: a permission; else a work-session op
 	Tool      string          `json:"tool_name"`
 	ToolUseID string          `json:"tool_use_id"`
 	Input     json.RawMessage `json:"input"`

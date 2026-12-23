@@ -90,8 +90,22 @@ deevnet-session-broker totp-new 2>/dev/tty | sudo systemd-creds encrypt --with-k
     --name=totp-secret - /etc/credstore.encrypted/totp-secret
 ```
 
-Not built yet: the Slack side of a work session (the code form, and the open and close tools that
-tell Claude only "open" or "sealed"), and the broker's unit and kit enrollment in the Builder role.
+### Work sessions from Slack
+
+Claude has three tools, served beside the approval tool and allowed without a prompt:
+`work_session_open`, `work_session_close` and `work_session_status`. Each tells Claude only
+"open until HH:MM" or "sealed" (with a plain reason), never anything that opens a session.
+
+- **Opening asks in the thread,** with *Enter code* and *Not now*. *Enter code* opens a form for
+  the authenticator code; the agent passes it to the broker and nowhere else, and asks again after
+  a wrong code. The tool waits until the operator answers or the turn ends.
+- **Once open,** the thread says until when, and posts an *End session* button.
+- **Every turn's playbooks** get `ANSIBLE_VAULT_PASSWORD_FILE` (the broker's `deevnet-vault-pass`)
+  and `ANSIBLE_SSH_EXTRA_ARGS=-o IdentityAgent=` its agent, so they use an open session and fail
+  while it is sealed. Only Ansible's SSH uses that agent: `git push` keeps the operator's own.
+- **Off unless set up:** `-broker-socket /run/deevnet-session-broker/broker.sock` turns it on.
+
+Not built yet: the broker's unit and kit enrollment in the Builder role.
 
 ```bash
 deevnet-slack-agent -channel C… -operator U… \

@@ -24,6 +24,12 @@ type Asking interface {
 	Settle(ctx context.Context, channel, ts, text string) error
 	// OpenDenyForm opens the form that takes an optional reason for a deny.
 	OpenDenyForm(ctx context.Context, triggerID, id string) error
+	// PostWork asks for a work session, with Enter code and Not now buttons.
+	PostWork(ctx context.Context, channel, thread, id, text string) (ts string, err error)
+	// PostEnd posts the End session button for a thread's open session.
+	PostEnd(ctx context.Context, channel, thread, value, text string) (ts string, err error)
+	// OpenCodeForm opens the form that takes an authenticator code.
+	OpenCodeForm(ctx context.Context, triggerID, id string) error
 }
 
 // Approvals puts each step Claude needs permission for to the operator, in
@@ -34,10 +40,12 @@ type Approvals struct {
 	Slack    Asking
 	Operator string
 	Channel  string
+	Broker   Broker // nil: work sessions are not set up
 
 	mu      sync.Mutex
 	turns   map[string]*turnPlace
 	waiting map[string]chan approval.Decision
+	work    map[string]*workWait
 }
 
 type turnPlace struct {
@@ -160,6 +168,9 @@ func (a *Approvals) Interact(ctx context.Context, cb slack.InteractionCallback) 
 		if cb.Channel.ID != a.Channel {
 			return
 		}
+		if a.interactWork(ctx, cb) {
+			return
+		}
 		for _, act := range cb.ActionCallback.BlockActions {
 			switch act.ActionID {
 			case actionApprove:
@@ -183,6 +194,9 @@ func (a *Approvals) Interact(ctx context.Context, cb slack.InteractionCallback) 
 			}
 		}
 	case slack.InteractionTypeViewSubmission:
+		if a.interactWork(ctx, cb) {
+			return
+		}
 		if cb.View.CallbackID != denyForm {
 			return
 		}
