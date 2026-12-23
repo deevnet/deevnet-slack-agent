@@ -37,7 +37,7 @@ func main() {
 		os.Exit(secret("vault-password", os.Stdout, os.Stderr))
 	}
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: deevnet-session-broker serve|status|reset|totp-new|share")
+		fmt.Fprintln(os.Stderr, "usage: deevnet-session-broker serve|status|check FILE...|reset|totp-new|share")
 		os.Exit(2)
 	}
 	args := os.Args[2:]
@@ -54,6 +54,8 @@ func main() {
 		os.Exit(secret("share", os.Stdout, os.Stderr))
 	case "vault-pass":
 		os.Exit(secret("vault-password", os.Stdout, os.Stderr))
+	case "check":
+		os.Exit(check(args, os.Stdout, os.Stderr))
 	case "-version", "--version", "version":
 		fmt.Printf("deevnet-session-broker %s (%s, built %s)\n", version.Version, version.Commit, version.Built)
 	default:
@@ -84,6 +86,37 @@ func secret(op string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout, rep.Secret)
+	return 0
+}
+
+// check runs the transcript check on files, read as the caller: it says
+// which parts of the kit they hold, never a value. Exit 1 if any is found.
+func check(files []string, stdout, stderr io.Writer) int {
+	if len(files) == 0 {
+		fmt.Fprintln(stderr, "usage: deevnet-session-broker check FILE...")
+		return 2
+	}
+	var text []byte
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintln(stderr, "deevnet-session-broker:", err)
+			return 2
+		}
+		text = append(append(text, b...), '\n')
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	found, err := broker.AskCheck(ctx, socket(), text)
+	clear(text)
+	if err != nil {
+		fmt.Fprintln(stderr, "deevnet-session-broker:", err)
+		return 2
+	}
+	fmt.Fprintln(stdout, found)
+	if len(found) > 0 {
+		return 1
+	}
 	return 0
 }
 

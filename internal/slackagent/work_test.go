@@ -215,3 +215,10 @@ func TestEndSessionButton(t *testing.T) {
 		t.Fatalf("closed %v, settled %v", b.closed, settled)
 	}
 }
+
+func (b *fakeBroker) Check(_ context.Context, text []byte) (broker.Found, error) {
+	if strings.Contains(string(text), "share-not-real") {
+		return broker.Found{broker.CredUnsealShare: strings.Count(string(text), "share-not-real")}, nil
+	}
+	return broker.Found{}, nil
+}

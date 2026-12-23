@@ -18,6 +18,7 @@ type Broker interface {
 	Open(ctx context.Context, code, thread string) (broker.Status, error)
 	Close(ctx context.Context, thread string) (broker.Status, error)
 	Status(ctx context.Context) (broker.Status, error)
+	Check(ctx context.Context, text []byte) (broker.Found, error)
 }
 
 // BrokerClient reaches the session broker over its socket.
@@ -82,6 +83,12 @@ func (a *Approvals) Work(ctx context.Context, r approval.Request) string {
 	if a.Broker == nil {
 		return "sealed: work sessions are not set up on this agent"
 	}
+	a.mu.Lock()
+	if a.workUsed == nil {
+		a.workUsed = map[string]bool{}
+	}
+	a.workUsed[place.thread] = true
+	a.mu.Unlock()
 	st, err := a.Broker.Status(ctx)
 	if err != nil {
 		log.Printf("work: broker status: %v", err)
@@ -214,6 +221,13 @@ func (a *Approvals) interactWork(ctx context.Context, cb slack.InteractionCallba
 					text = "⚠ The work session didn't close cleanly: " + clip(err.Error(), 400)
 				}
 				_ = a.Slack.Settle(ctx, cb.Channel.ID, cb.Message.Timestamp, text)
+				if a.Threads != nil {
+					if session, ok := a.Threads.Get(act.Value); ok {
+						if line := a.CheckTranscript(ctx, act.Value, session); line != "" {
+							_, _ = a.Slack.Post(ctx, cb.Channel.ID, act.Value, line)
+						}
+					}
+				}
 			}
 		}
 		return handled

@@ -74,6 +74,8 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
   `ansible`, which print what they decrypt). Share 2 goes once, only to the play the broker runs.
   Its sockets answer only the operator and root, and its SSH agent is read-only to clients. A test
   or log never holds a real kit: fixtures say `not-real`.
+- **The transcript check answers names and counts, never a value,** and is refused to anything
+  running under a `claude` process and rate-limited: otherwise it would be a way to test guesses.
 - **Standard library first.** Expected dependencies are a Slack client with Socket Mode, an MCP
   server library, and `golang.org/x/crypto` for the broker's SSH agent. Don't add a framework, a
   logging library or a database.

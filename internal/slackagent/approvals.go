@@ -41,11 +41,19 @@ type Approvals struct {
 	Operator string
 	Channel  string
 	Broker   Broker // nil: work sessions are not set up
+	// Threads gives a thread's session, for the transcript check after End.
+	Threads interface {
+		Get(thread string) (string, bool)
+	}
+	ClaudeDir string // where transcripts are; ClaudeDir() if empty
 
 	mu      sync.Mutex
 	turns   map[string]*turnPlace
 	waiting map[string]chan approval.Decision
 	work    map[string]*workWait
+	// workUsed are the threads whose turns used the session tools, checked
+	// until a check finds them clean with no session open.
+	workUsed map[string]bool
 }
 
 type turnPlace struct {
