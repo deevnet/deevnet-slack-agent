@@ -76,6 +76,9 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
   or log never holds a real kit: fixtures say `not-real`.
 - **The transcript check answers names and counts, never a value,** and is refused to anything
   running under a `claude` process and rate-limited: otherwise it would be a way to test guesses.
+- **The turn's environment holds the Claude token,** because the CLI reads it only from there.
+  The hook refuses the plain ways of printing the environment, and `OwnCheck` searches every
+  turn's transcript for the agent's own tokens. Both answer names only.
 - **Standard library first.** Expected dependencies are a Slack client with Socket Mode, an MCP
   server library, and `golang.org/x/crypto` for the broker's SSH agent. Don't add a framework, a
   logging library or a database.

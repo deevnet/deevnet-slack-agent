@@ -16,7 +16,16 @@ var (
 	// The work-session kit (ADR-0060 §3): the broker's sealed credentials
 	// and state, systemd-creds, and the commands that hand out a secret.
 	// Claude asks for a session with its tools and never touches these.
-	kit = regexp.MustCompile(`\bsystemd-creds\b|/etc/credstore|/run/credentials/|/var/lib/deevnet-session-broker|deevnet-vault-pass|deevnet-session-broker\s+(share|vault-pass|reset|serve|totp-new)\b`)
+	// The agent's own tokens are sealed the same way, as user-scoped
+	// credentials, and decrypted into its unit's directory under
+	// /run/user/<uid>/credentials: a unit of Claude's own that loads one
+	// would decrypt it too.
+	kit = regexp.MustCompile(`\bsystemd-creds\b|/etc/credstore|/run/credentials/|/run/user/[0-9]+/credentials/|\b(Load|Set|Import)Credential(Encrypted)?\b|/var/lib/deevnet-session-broker|deevnet-vault-pass|deevnet-session-broker\s+(share|vault-pass|reset|serve|totp-new)\b`)
+	// Printing the environment: a turn's holds the Claude token, which the
+	// CLI reads only from there. Not a wall (OwnCheck is the backstop), but
+	// the plain ways are refused.
+	envDump     = regexp.MustCompile("(^|[;&|(`])\\s*(env|export\\s+-p|declare\\s+-[a-zA-Z]*x[a-zA-Z]*|set)\\s*($|[|;&>)`])|(^|[\\s;&|(`])printenv(\\s|$)|CLAUDE_CODE_OAUTH_TOKEN")
+	procEnviron = regexp.MustCompile(`/proc/[^\s]*/environ\b`)
 	// Becoming root: always put to the operator from Slack, auto mode too.
 	becomeRoot = regexp.MustCompile("(^|[\\s;&|(`])(sudo|pkexec|doas|run0|su)(\\s|$)")
 )
@@ -54,6 +63,8 @@ func Refuse(tool string, input json.RawMessage) (string, bool) {
 			return "a shell command that names a vault or shares file", true
 		case kit.MatchString(cmd):
 			return "a shell command that touches the work-session kit", true
+		case envDump.MatchString(cmd), procEnviron.MatchString(cmd):
+			return "printing the environment, which holds the agent's Claude token", true
 		}
 	}
 	for _, f := range pathFields {
@@ -62,6 +73,9 @@ func Refuse(tool string, input json.RawMessage) (string, bool) {
 		}
 		if p, ok := in[f].(string); ok && kit.MatchString(p) {
 			return "touching the work-session kit", true
+		}
+		if p, ok := in[f].(string); ok && procEnviron.MatchString(p) {
+			return "reading a process's environment, which holds the agent's Claude token", true
 		}
 	}
 	return "", false

@@ -117,12 +117,21 @@ anything is found).
 The check is not offered to a process running under Claude, and allows six a minute, so it
 can't be used to test guesses at a secret.
 
+**The agent's own tokens are checked after every turn**, work session or not. The CLI reads its
+Claude token only from its environment, where a shell command in the turn could see it, so the
+agent searches each turn's transcript for that token and the two Slack tokens. A find is posted as
+🚨 naming the token, never its value. A clean turn says nothing.
+
 ### The deny rules
 
 Every turn passes `claude.Refused` as `--disallowedTools`: the vault and shares files, and the
 work-session kit (the credstores, `/run/credentials`, the broker's state, `systemd-creds`, and the
-broker commands that hand out a secret). The `hook-refuse` hook refuses the same in any shell
-command or edit, and puts every command run as root to the operator, in auto mode too.
+broker commands that hand out a secret), the agent's own credentials under
+`/run/user/<uid>/credentials`, and any process's `/proc/<pid>/environ`. The `hook-refuse` hook
+refuses the same in any shell command or edit, and a unit that would load a credential. It also
+refuses printing the environment (`env` or `set` alone, `printenv`, `export -p`, `declare -x`, or
+naming `CLAUDE_CODE_OAUTH_TOKEN`). It puts every command run as root to the operator, in auto mode
+too.
 
 `deevnet-slack-agent deny-rules` prints the same list as a Claude Code settings file, for the
 Builder role to merge into the operator's user scope, so terminal sessions hold to it too.
