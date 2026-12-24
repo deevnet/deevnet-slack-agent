@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -246,9 +247,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Turns: approvals,
 		Term:  terminal{cfg.lockDir},
 	}
+	// After every turn: the agent's own tokens, which the CLI's environment
+	// holds; and, with the broker, the work-session kit.
+	own := slackagent.OwnCheck{Tokens: map[string]string{"Slack app token": appToken, "Slack bot token": botToken}}
+	if cfg.claudeTokenFile != "" {
+		t, err := secret.ReadToken(cfg.claudeTokenFile, "sk-ant-")
+		if err != nil {
+			log.Print(err)
+			return 1
+		}
+		own.Tokens["Claude token"] = t
+	}
 	if approvals.Broker != nil {
 		approvals.Threads = store
-		handler.Check = approvals.CheckTranscript
+	}
+	handler.Check = func(ctx context.Context, thread, session string) string {
+		var lines []string
+		if line := own.Check(session); line != "" {
+			lines = append(lines, line)
+		}
+		if approvals.Broker != nil {
+			if line := approvals.CheckTranscript(ctx, thread, session); line != "" {
+				lines = append(lines, line)
+			}
+		}
+		return strings.Join(lines, "\n")
 	}
 	err = slackagent.Run(ctx, sm, cfg.allowed, handler, approvals)
 	if err != nil && ctx.Err() == nil {

@@ -61,6 +61,9 @@ var Refused = []string{
 	// 2026-12-23: Bash(systemd-creds:*) refused the command unasked.
 	"Read(//etc/credstore/**)", "Read(//etc/credstore.encrypted/**)",
 	"Read(//run/credentials/**)", "Read(//var/lib/deevnet-session-broker/**)",
+	// The agent's own tokens, as user-scoped credentials, and a process's
+	// environment, where the CLI holds its token.
+	"Read(//run/user/*/credentials/**)", "Read(//proc/*/environ)",
 	"Edit(//etc/credstore/**)", "Edit(//etc/credstore.encrypted/**)", "Edit(//var/lib/deevnet-session-broker/**)",
 	"Bash(systemd-creds:*)", "Bash(sudo systemd-creds:*)",
 	"Bash(deevnet-vault-pass:*)", "Bash(/usr/local/bin/deevnet-vault-pass:*)",
