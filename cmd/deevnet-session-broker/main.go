@@ -155,10 +155,12 @@ func reset(stderr io.Writer) int {
 }
 
 // totpNew writes a new secret to standard output, for systemd-creds encrypt,
-// and the enrollment link to standard error, for the terminal:
+// and the enrollment link to standard error as its last line, which the
+// runbook pipes to qrencode so the link is never typed:
 //
-//	deevnet-session-broker totp-new 2>/dev/tty | sudo systemd-creds encrypt \
-//	    --with-key=tpm2 --name=totp-secret - /etc/credstore.encrypted/totp-secret
+//	deevnet-session-broker totp-new 2> >(tail -n1 | qrencode -t ansiutf8 > /dev/tty) \
+//	    | sudo systemd-creds encrypt --with-key=tpm2 --name=totp-secret - \
+//	    /etc/credstore.encrypted/totp-secret
 func totpNew(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("totp-new", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -178,7 +180,7 @@ func totpNew(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout, s)
-	fmt.Fprintf(stderr, "Enroll this in the authenticator app (qrencode -t ansiutf8 '<link>' shows it as a QR code):\n%s\n", broker.URI(s, *account))
+	fmt.Fprintf(stderr, "Enroll this link in the authenticator app. Never type or paste it: the Slack Agent runbook pipes it to qrencode, which draws it as a QR code.\n%s\n", broker.URI(s, *account))
 	return 0
 }
 
