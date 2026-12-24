@@ -9,7 +9,9 @@
 // touched from Slack (the refusals), and the inventory keeps some uncommitted.
 //
 // It guards against accidents, not against a Claude trying to get round it:
-// a shell command is read for its git commands and its cd's, nothing more.
+// a shell command is read for its cd's, its git commands, and the files it
+// plainly writes (a redirection, tee, sed -i, cp, mv, rm, touch and the
+// like), nothing more.
 package guard
 
 import (
@@ -76,7 +78,7 @@ func (g *Guard) Check(tool string, input json.RawMessage, cwd string) (string, b
 		return g.touch(filepath.Dir(p), "")
 	case "Bash":
 		cmd, _ := in["command"].(string)
-		for _, c := range gitChanges(cmd, cwd) {
+		for _, c := range append(gitChanges(cmd, cwd), fileWrites(cmd, cwd)...) {
 			if why, deny := g.touch(c.dir, c.newBranch); deny {
 				return why, true
 			}
@@ -257,6 +259,73 @@ func gitChanges(cmd, cwd string) []change {
 		}
 		if nb, changes := changesRepo(args[0], args[1:]); changes {
 			out = append(out, change{gdir, nb})
+		}
+	}
+	return out
+}
+
+// redirect finds a redirection's target: > and >>, with a descriptor or &
+// before it. A target starting with & (2>&1) is a descriptor, not a file.
+var redirect = regexp.MustCompile(`(?:^|[^<>])(?:[0-9]|&)?>>?\|?\s*([^\s;&|<>()&][^\s;&|<>()]*)`)
+
+// writers are the commands that write the files they are given, and which
+// of their plain arguments those are: all of them, or the last.
+var writers = map[string]bool{
+	"tee": true, "rm": true, "touch": true, "mkdir": true, "rmdir": true, "truncate": true, "chmod": true,
+	"cp": false, "mv": false, "install": false, "ln": false, "rsync": false,
+}
+
+// fileWrites finds the files a shell command plainly writes, each as the
+// directory it is in, so a write into a repository is guarded as an edit is.
+func fileWrites(cmd, cwd string) []change {
+	var out []change
+	add := func(dir, p string) {
+		if p = unquote(p); p != "" && p != "-" {
+			out = append(out, change{dir: filepath.Dir(resolve(dir, p))})
+		}
+	}
+	dir := cwd
+	for _, seg := range splitter.Split(cmd, -1) {
+		w := strings.Fields(seg)
+		if len(w) == 0 {
+			continue
+		}
+		if w[0] == "cd" && len(w) > 1 {
+			dir = resolve(dir, unquote(w[1]))
+			continue
+		}
+		for _, m := range redirect.FindAllStringSubmatch(seg, -1) {
+			add(dir, m[1])
+		}
+		for len(w) > 0 && (w[0] == "sudo" || strings.Contains(w[0], "=")) {
+			w = w[1:]
+		}
+		if len(w) < 2 {
+			continue
+		}
+		var plain []string
+		inPlace := false
+		for _, a := range w[1:] {
+			switch {
+			case strings.HasPrefix(a, "--in-place"),
+				len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.Contains(a[1:], "i"): // -i, -pi, -i.bak
+				inPlace = true
+			case strings.HasPrefix(a, ">"), strings.Contains(a, ">"):
+				// a redirection, found above
+			case !strings.HasPrefix(a, "-"):
+				plain = append(plain, a)
+			}
+		}
+		name := filepath.Base(w[0])
+		switch all, ok := writers[name]; {
+		case ok && all:
+			for _, p := range plain {
+				add(dir, p)
+			}
+		case ok && len(plain) > 0:
+			add(dir, plain[len(plain)-1])
+		case (name == "sed" || name == "perl") && inPlace && len(plain) > 1:
+			add(dir, plain[len(plain)-1])
 		}
 	}
 	return out

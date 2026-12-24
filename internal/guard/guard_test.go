@@ -138,3 +138,42 @@ func TestTheGitCommandsAreFoundWhereTheyRun(t *testing.T) {
 		t.Fatalf("new branch: %v", nb)
 	}
 }
+
+func TestShellWritesAreGuardedAsEdits(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	git(t, r, "switch", "-q", "-c", "operators-branch")
+	out := t.TempDir() // not a repository
+	g := newGuard(t)
+	denied := []string{
+		"echo >> " + filepath.Join(r, "README.md"),
+		"cd " + r + " && echo x > notes.txt",
+		"printf x>" + filepath.Join(r, "a"),
+		"date | tee -a " + filepath.Join(r, "log.txt"),
+		"sed -i 's/a/b/' " + filepath.Join(r, "a.txt"),
+		"perl -pi -e 's/a/b/' " + filepath.Join(r, "a.txt"),
+		"cp /etc/hostname " + filepath.Join(r, "h"),
+		"mv " + filepath.Join(out, "x") + " " + filepath.Join(r, "x"),
+		"rm -f " + filepath.Join(r, "a.txt"),
+		"touch " + filepath.Join(r, "new"),
+		"cd " + r + " && echo ok 2>&1 && mkdir sub",
+	}
+	for _, c := range denied {
+		if why, deny := g.Check("Bash", bash(c), out); !deny || !strings.Contains(why, "operators-branch") {
+			t.Errorf("%q: got %q, %v", c, why, deny)
+		}
+	}
+	allowed := []string{
+		"cd " + r + " && git status 2>/dev/null && ls -la",
+		"cd " + r + " && git log 2>&1 | head",
+		"cat " + filepath.Join(r, "a.txt") + " > " + filepath.Join(out, "copy"),
+		"cp " + filepath.Join(r, "a.txt") + " " + filepath.Join(out, "copy"),
+		"echo x | tee " + filepath.Join(out, "t") + " >/dev/null",
+		"sed -n 1,5p " + filepath.Join(r, "a.txt"),
+		"grep -r foo " + r,
+	}
+	for _, c := range allowed {
+		if why, deny := g.Check("Bash", bash(c), out); deny {
+			t.Errorf("%q: denied: %s", c, why)
+		}
+	}
+}

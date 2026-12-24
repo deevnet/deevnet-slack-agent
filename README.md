@@ -56,8 +56,10 @@ changes, or on a branch the thread didn't make. The first time a thread changes 
 edit, or a git command that changes it), the repository must be clean and on `main`. The thread
 then owns it, and may go on changing it while it stays on `main` or on a branch the thread made.
 Vault and shares files don't count against "clean", since they are never touched from Slack. The
-guard runs in the same hook as the refusals, in every mode. It reads a shell command for its git
-commands and `cd`s: it is there to stop accidents, not a determined workaround.
+guard runs in the same hook as the refusals, in every mode. It reads a shell command for its `cd`s,
+its git commands, and the files it plainly writes: a redirection, `tee`, `sed -i` or `perl -i`, and
+`cp`, `mv`, `rm`, `touch`, `mkdir` and the like. It is there to stop accidents, not a determined
+workaround.
 
 ## The session broker
 
