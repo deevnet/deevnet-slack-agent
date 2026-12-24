@@ -58,6 +58,8 @@ type Sessions struct {
 	Turns  Turns            // nil: no approvals
 	Term   Terminal         // nil: no terminal lock
 	Now    func() time.Time // for tests; time.Now if nil
+	// Check is the transcript check after a turn: the line to post, or "".
+	Check func(ctx context.Context, thread, session string) string
 
 	busy sync.Mutex
 }
@@ -164,6 +166,11 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 	if err == nil && res.SessionID != "" {
 		if err := s.Store.Set(m.Thread, res.SessionID); err != nil {
 			log.Printf("sessions: recording thread %s: %v", m.Thread, err)
+		}
+	}
+	if s.Check != nil && err == nil && res.SessionID != "" {
+		if line := s.Check(ctx, m.Thread, res.SessionID); line != "" {
+			out.add("\n" + line + "\n")
 		}
 	}
 	out.flush()

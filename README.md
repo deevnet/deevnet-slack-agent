@@ -105,6 +105,18 @@ Claude has three tools, served beside the approval tool and allowed without a pr
   while it is sealed. Only Ansible's SSH uses that agent: `git push` keeps the operator's own.
 - **Off unless set up:** `-broker-socket /run/deevnet-session-broker/broker.sock` turns it on.
 
+### The transcript check
+
+After a turn in a thread whose work session is open, or that used the session tools, the agent
+sends the session's transcript (the main file and its subagents') to the broker. The broker looks
+for each part of the kit, as it is, JSON-escaped, and the session key by pieces of its body. It
+answers only names and counts. The thread gets one line: clean, or a warning naming what to rotate.
+*End session* runs it too. At the terminal: `deevnet-session-broker check FILE...` (exit 1 if
+anything is found).
+
+The check is not offered to a process running under Claude, and allows six a minute, so it
+can't be used to test guesses at a secret.
+
 ### The deny rules
 
 Every turn passes `claude.Refused` as `--disallowedTools`: the vault and shares files, and the

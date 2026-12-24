@@ -6,19 +6,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 )
 
 // Request is one line of JSON on the broker's socket.
 type Request struct {
-	Op     string `json:"op"` // open, close, status, vault-password, share, reset
+	Op     string `json:"op"` // open, close, status, vault-password, share, reset, check
 	Code   string `json:"code,omitempty"`
 	Thread string `json:"thread,omitempty"`
+	// Size is, for check, how many bytes of text follow the request line.
+	Size int64 `json:"size,omitempty"`
 }
 
 // Reply is the broker's answer. Secret carries the vault password or the
@@ -27,6 +32,8 @@ type Reply struct {
 	Status Status `json:"status"`
 	Error  string `json:"error,omitempty"`
 	Secret string `json:"secret,omitempty"`
+	// Found is, for check, which parts of the kit the text holds.
+	Found Found `json:"found,omitempty"`
 }
 
 // Listen makes a socket at path that only uid (and root) may open.
@@ -60,7 +67,14 @@ type Server struct {
 	Operator int // the operator's uid; root is also answered
 	// OpenTimeout bounds opening OpenBao.
 	OpenTimeout time.Duration
+
+	mu     sync.Mutex
+	checks []time.Time // recent transcript checks, for the rate limit
 }
+
+// checksPerMinute bounds the transcript check, so it cannot be used to test
+// many guesses at a secret.
+const checksPerMinute = 6
 
 // Serve answers connections on l until it closes.
 func (s *Server) Serve(l net.Listener) {
@@ -81,12 +95,23 @@ func (s *Server) serve(c net.Conn) {
 		return
 	}
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReader(c)
+	line, err := br.ReadBytes('\n')
+	if err != nil {
+		return
+	}
 	var r Request
-	if err := json.NewDecoder(bufio.NewReader(c)).Decode(&r); err != nil {
+	if err := json.Unmarshal(line, &r); err != nil {
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
-	rep := s.handle(r, p)
+	var rep Reply
+	if r.Op == "check" {
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Minute))
+		rep = s.check(r, p, br)
+	} else {
+		rep = s.handle(r, p)
+	}
 	_ = json.NewEncoder(c).Encode(rep)
 }
 
@@ -147,6 +172,85 @@ func (s *Server) handle(r Request, p peer) Reply {
 		rep.Error = err.Error()
 	}
 	return rep
+}
+
+// check runs the transcript check on the text that follows the request.
+func (s *Server) check(r Request, p peer, body io.Reader) Reply {
+	if underClaude(p.pid) {
+		log.Printf("broker: transcript check refused to pid %d, under Claude", p.pid)
+		return Reply{Error: "the transcript check is not offered to Claude"}
+	}
+	if r.Size < 0 || r.Size > MaxCheck {
+		return Reply{Error: fmt.Sprintf("a transcript over %d MiB is not checked", MaxCheck>>20)}
+	}
+	s.mu.Lock()
+	now := time.Now()
+	kept := s.checks[:0]
+	for _, t := range s.checks {
+		if now.Sub(t) < time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	s.checks = kept
+	if len(s.checks) >= checksPerMinute {
+		s.mu.Unlock()
+		log.Printf("broker: transcript check refused to pid %d, too many this minute", p.pid)
+		return Reply{Error: "too many transcript checks this minute; try again shortly"}
+	}
+	s.checks = append(s.checks, now)
+	s.mu.Unlock()
+
+	found, err := s.Broker.Check(io.LimitReader(body, r.Size))
+	if err != nil {
+		log.Printf("broker: transcript check from pid %d: %v", p.pid, err)
+		return Reply{Error: err.Error()}
+	}
+	log.Printf("broker: transcript check from pid %d, %d bytes: %s", p.pid, r.Size, found)
+	return Reply{Status: s.Broker.Status(), Found: found}
+}
+
+// String names what was found, never a value.
+func (f Found) String() string {
+	if len(f) == 0 {
+		return "nothing from the kit"
+	}
+	var parts []string
+	for _, n := range []string{CredVaultPassword, CredUnsealShare, CredSessionKey, CredTOTP} {
+		if c := f[n]; c > 0 {
+			parts = append(parts, fmt.Sprintf("%s ×%d", n, c))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// AskCheck sends text to the broker's transcript check.
+func AskCheck(ctx context.Context, socket string, text []byte) (Found, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, fmt.Errorf("reaching the session broker: %w", err)
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	}
+	if err := json.NewEncoder(c).Encode(Request{Op: "check", Size: int64(len(text))}); err != nil {
+		return nil, err
+	}
+	if _, err := c.Write(text); err != nil {
+		return nil, err
+	}
+	var rep Reply
+	if err := json.NewDecoder(c).Decode(&rep); err != nil {
+		return nil, fmt.Errorf("reading the session broker's answer: %w", err)
+	}
+	if rep.Error != "" {
+		return nil, errors.New(rep.Error)
+	}
+	if rep.Found == nil {
+		rep.Found = Found{}
+	}
+	return rep.Found, nil
 }
 
 func errText(err error) string {

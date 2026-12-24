@@ -222,7 +222,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			// Only Ansible's SSH uses the broker's agent: git and gh keep
 			// the operator's own.
 			"ANSIBLE_SSH_EXTRA_ARGS=-o IdentityAgent=" + cfg.agentSocket,
-			"DEEVNET_BROKER_SOCKET=" + cfg.brokerSocket,
+			"DEEVNET_BROKER_SOCKET=" + cfg.brokerSocket, // for deevnet-vault-pass
 		}
 	}
 
@@ -245,6 +245,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Store: store,
 		Turns: approvals,
 		Term:  terminal{cfg.lockDir},
+	}
+	if approvals.Broker != nil {
+		approvals.Threads = store
+		handler.Check = approvals.CheckTranscript
 	}
 	err = slackagent.Run(ctx, sm, cfg.allowed, handler, approvals)
 	if err != nil && ctx.Err() == nil {
