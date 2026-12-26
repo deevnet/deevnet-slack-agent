@@ -176,3 +176,13 @@ func TestTheCLIIsMarkedAsASlackTurn(t *testing.T) {
 		t.Fatalf("env = %q", got)
 	}
 }
+
+func TestATakenOverSessionIsForked(t *testing.T) {
+	r, rec := fake(t)
+	if _, err := r.Turn(context.Background(), TurnInput{Prompt: "x", Resume: "s-old", Fork: true, ID: "t-1"}, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, rec+".args"); !strings.Contains(got, "--resume\ns-old\n--fork-session\n") {
+		t.Fatalf("args = %q", got)
+	}
+}

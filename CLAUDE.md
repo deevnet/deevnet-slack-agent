@@ -67,6 +67,10 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
   its lock (`internal/termlock`; the hooks never fail a terminal session, they only report), and a
   thread leaves alone any repository that is dirty or on a branch it did not make
   (`internal/guard`, run in the `hook-refuse` hook after the refusals).
+- **Only the operator's `take over` hands the work to Slack,** as a message, never something Claude
+  can do. It forks the terminal's session (never resumes it in place: the terminal may still have it
+  open), adopts the repositories as they stand, and loosens none of the refusals or approvals. A
+  prompt at the terminal takes the work back.
 - **Never call it "Claude Code".** Anthropic's branding rules for agents built on Claude do not
   allow the name. It is the Deevnet Agent in Slack.
 - **The broker gives secrets to as few as it can.** The vault password goes only to
