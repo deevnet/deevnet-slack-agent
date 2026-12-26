@@ -27,6 +27,8 @@ type fakeOpener struct {
 	err      error
 	opened   int
 	closed   int
+	closeErr error
+	closing  func() // what the closing play sees
 	gotPass  string
 	gotShare string
 }
@@ -35,7 +37,7 @@ func (f *fakeOpener) Open(context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened++
-	if p, err := f.b.VaultPassword(); err == nil {
+	if p, err := f.b.VaultPassword(false); err == nil {
 		f.gotPass = string(p)
 	}
 	if s, err := f.b.Share(); err == nil {
@@ -48,17 +50,26 @@ func (f *fakeOpener) Close(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closed++
-	return nil
+	if f.closing != nil {
+		f.closing()
+	}
+	return f.closeErr
 }
 
 type fakeKeys struct {
+	empty    bool
 	loaded   int
 	lifetime time.Duration
 	cleared  int
 }
 
-func (k *fakeKeys) Load(_ []byte, l time.Duration) error { k.loaded++; k.lifetime = l; return nil }
-func (k *fakeKeys) Clear()                               { k.cleared++ }
+func (k *fakeKeys) Load(_ []byte, l time.Duration) error {
+	k.loaded++
+	k.lifetime = l
+	k.empty = false
+	return nil
+}
+func (k *fakeKeys) Clear() { k.cleared++; k.empty = true }
 
 // The base32 form of the RFC key, made here so no key-like literal sits in the repo.
 var testSecret = b32.EncodeToString(rfcKey)
@@ -99,7 +110,7 @@ func TestAGoodCodeOpensASession(t *testing.T) {
 	if _, err := b.Share(); err == nil {
 		t.Fatal("the share was given again after the session opened")
 	}
-	if p, err := b.VaultPassword(); err != nil || string(p) != "vault-pass-not-real" {
+	if p, err := b.VaultPassword(false); err != nil || string(p) != "vault-pass-not-real" {
 		t.Fatal("no vault password in an open session")
 	}
 }
@@ -183,10 +194,10 @@ func TestCloseTakesTheKitBackAndSeals(t *testing.T) {
 	if _, err := b.Close(context.Background(), "100.1"); err != nil {
 		t.Fatal(err)
 	}
-	if op.closed != 1 || keys.cleared != 1 || b.Status().Open {
+	if op.closed != 1 || !keys.empty || b.Status().Open {
 		t.Fatalf("closed %d, cleared %d, status %+v", op.closed, keys.cleared, b.Status())
 	}
-	if _, err := b.VaultPassword(); !errors.Is(err, ErrSealed) {
+	if _, err := b.VaultPassword(false); !errors.Is(err, ErrSealed) {
 		t.Fatal("the vault password outlived the session")
 	}
 }
@@ -210,7 +221,7 @@ func TestAFailedOpenTakesTheKitBack(t *testing.T) {
 	if keys.cleared != 1 || b.Status().Open {
 		t.Fatal("the kit was left out")
 	}
-	if _, err := b.VaultPassword(); err == nil {
+	if _, err := b.VaultPassword(false); err == nil {
 		t.Fatal("the vault password outlived a failed open")
 	}
 }
@@ -242,4 +253,59 @@ func TestARestartClosesTheLeftSession(t *testing.T) {
 	if op.closed != 1 || b2.Status().Open {
 		t.Fatal("the session left from before the restart is still open")
 	}
+}
+
+func TestTheClosingPlayHasTheKitAndNothingElseDoes(t *testing.T) {
+	b, op, keys, now := setup(t)
+	b.Open(context.Background(), goodCode(*now), "100.1")
+	ran := false
+	op.closing = func() {
+		ran = true
+		if p, err := b.VaultPassword(true); err != nil || string(p) != "vault-pass-not-real" {
+			t.Errorf("the closing play has no vault password: %v", err)
+		}
+		if _, err := b.VaultPassword(false); !errors.Is(err, ErrSealed) {
+			t.Error("another playbook got the vault password while closing")
+		}
+		if keys.empty {
+			t.Error("the closing play has no session key")
+		}
+		if st := b.Status(); st.Open || !st.Closing {
+			t.Errorf("status while closing: %+v", st)
+		}
+	}
+	st, err := b.Close(context.Background(), "100.1")
+	if err != nil || !ran || st.Open || st.Closing || !keys.empty {
+		t.Fatalf("ran %v, %v, status %+v, keys %+v", ran, err, st, keys)
+	}
+	if _, err := b.VaultPassword(true); !errors.Is(err, ErrSealed) {
+		t.Fatal("the vault password outlived the close")
+	}
+}
+
+func TestAFailedCloseIsNotCalledSealed(t *testing.T) {
+	b, op, keys, now := setup(t)
+	b.Open(context.Background(), goodCode(*now), "100.1")
+	op.closeErr = errors.New("play failed")
+	st, err := b.Close(context.Background(), "100.1")
+	if err == nil || !st.Closing || !keys.empty {
+		t.Fatalf("%v, status %+v, keys %+v", err, st, keys)
+	}
+	if b.timer == nil {
+		t.Fatal("it is not tried again")
+	}
+	*now = now.Add(time.Minute)
+	if _, err := b.Open(context.Background(), goodCode(*now), "100.1"); !errors.Is(err, ErrClosing) {
+		t.Fatalf("opened over a failed close: %v", err)
+	}
+	// It survives a restart, which tries again.
+	op.closeErr = nil
+	b2 := &Broker{Kit: b.Kit, Opener: op, Keys: &fakeKeys{}, StatePath: b.StatePath, Length: b.Length, Now: b.Now}
+	if !b2.Status().Closing {
+		t.Fatal("the failed close was forgotten")
+	}
+	if err := b2.Recover(context.Background()); err != nil || b2.Status().Closing {
+		t.Fatalf("%v, status %+v", err, b2.Status())
+	}
+	b.timer.Stop()
 }

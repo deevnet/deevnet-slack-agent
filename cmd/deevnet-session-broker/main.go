@@ -133,6 +133,8 @@ func status(stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "open until %s\n", st.Until.Local().Format("15:04 MST"))
 	case st.Locked:
 		fmt.Fprintln(stdout, "sealed, and locked after too many wrong codes: run deevnet-session-broker reset as root")
+	case rep.Status.Closing:
+		fmt.Fprintln(stdout, "closing: OpenBao is NOT sealed yet. The broker tries again every few minutes; or run make bao-close")
 	default:
 		fmt.Fprintln(stdout, "sealed")
 	}
@@ -233,10 +235,6 @@ func serve(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := b.Recover(ctx); err != nil {
-		log.Printf("closing the session left from before: %v", err)
-	}
-
 	al, err := broker.Listen(*agentSock, uid)
 	if err != nil {
 		log.Print(err)
@@ -251,11 +249,21 @@ func serve(args []string) int {
 	}
 	defer l.Close()
 	go (&broker.Server{Broker: b, Operator: uid}).Serve(l)
-	log.Printf("serving; a session is %s", map[bool]string{true: "open", false: "sealed"}[b.Status().Open])
+	if st := b.Status(); st.Open || st.Closing {
+		log.Print("serving; a session was left from before, and is being closed")
+	} else {
+		log.Print("serving; a session is sealed")
+	}
+	// Only now: the closing play asks this broker for the kit.
+	go func() {
+		if err := b.Recover(context.Background()); err != nil {
+			log.Printf("closing the session left from before: %v", err)
+		}
+	}()
 
 	<-ctx.Done()
 	// Stopping the broker ends the session: the kit goes with the process.
-	if st := b.Status(); st.Open {
+	if st := b.Status(); st.Open || st.Closing {
 		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		if _, err := b.Close(cctx, ""); err != nil {

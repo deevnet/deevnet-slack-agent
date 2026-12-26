@@ -140,7 +140,7 @@ func (s *Server) handle(r Request, p peer) Reply {
 			log.Printf("broker: vault password refused to pid %d, not ansible-playbook", p.pid)
 			return Reply{Error: "the vault password is given only to ansible-playbook"}
 		}
-		pass, err := s.Broker.VaultPassword()
+		pass, err := s.Broker.VaultPassword(under(p.pid, os.Getpid()))
 		if err != nil {
 			return Reply{Error: err.Error()}
 		}

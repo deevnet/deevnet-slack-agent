@@ -40,6 +40,7 @@ var (
 	ErrOtherThread = errors.New("a work session is open in another thread")
 	ErrSealed      = errors.New("no work session is open")
 	ErrOpening     = errors.New("a work session is being opened")
+	ErrClosing     = errors.New("the last work session is still closing: OpenBao is not sealed yet")
 )
 
 // Kit reads one of the kit's credentials.
@@ -80,6 +81,8 @@ type Status struct {
 	Until  time.Time `json:"until,omitempty"`
 	Thread string    `json:"thread,omitempty"`
 	Locked bool      `json:"locked,omitempty"`
+	// Closing means the session has ended but OpenBao is not sealed yet.
+	Closing bool `json:"closing,omitempty"`
 }
 
 // Broker holds one work session at a time.
@@ -95,6 +98,7 @@ type Broker struct {
 	state     state
 	loaded    bool
 	opening   bool
+	sealing   bool // the closing play is running
 	shareUsed bool
 	vaultPass []byte
 	timer     *time.Timer
@@ -111,6 +115,8 @@ type sessionState struct {
 	Thread string    `json:"thread"`
 	Until  time.Time `json:"until"`
 	Seal   bool      `json:"seal"` // the broker opened OpenBao, so it seals it
+	// Closing is set once the session has ended and until OpenBao is sealed.
+	Closing bool `json:"closing,omitempty"`
 }
 
 func (b *Broker) now() time.Time {
@@ -145,9 +151,8 @@ func (b *Broker) save() error {
 	return os.Rename(tmp, b.StatePath)
 }
 
-// Recover runs when the broker starts: a session left from before a restart
-// has lost its kit, so it is closed, and OpenBao sealed if the broker had
-// opened it.
+// Recover runs once the broker serves: a session left from before a restart
+// is closed, and OpenBao sealed if the broker had opened it.
 func (b *Broker) Recover(ctx context.Context) error {
 	b.mu.Lock()
 	b.load()
@@ -172,6 +177,12 @@ func (b *Broker) Open(ctx context.Context, code, thread string) (Status, error) 
 	if b.opening {
 		b.mu.Unlock()
 		return Status{}, ErrOpening
+	}
+	if s := b.state.Session; s != nil && s.Closing {
+		// Opened now, OpenBao would look as if it had been open already, and
+		// would not be sealed after.
+		b.mu.Unlock()
+		return Status{Closing: true}, ErrClosing
 	}
 	if s := b.state.Session; s != nil && s.Thread != thread {
 		b.mu.Unlock()
@@ -306,31 +317,94 @@ func (b *Broker) Close(ctx context.Context, thread string) (Status, error) {
 		return b.status(), ErrOtherThread
 	}
 	b.mu.Unlock()
-	return Status{}, b.finish(ctx, s)
+	err := b.finish(ctx, s)
+	return b.Status(), err
 }
 
-// finish takes the kit back and seals OpenBao if the broker opened it. The
-// session is forgotten first, so nothing is served while OpenBao seals.
+// closeLimit bounds one try at sealing, and retryAfter is the wait before the
+// next when it fails.
+const (
+	closeLimit = 5 * time.Minute
+	retryAfter = 5 * time.Minute
+)
+
+// finish ends the session: nothing more is served to it, OpenBao is sealed if
+// the broker opened it, and the kit is taken back. Sealing is a play like any
+// other, needing the vault password and the session key, so both are read
+// again for it (at the time limit the key has just expired, and after a
+// restart neither is held) and the password is given to that play alone.
+//
+// The session is forgotten only once OpenBao is sealed. Until then it is
+// "closing", and sealing is tried again.
 func (b *Broker) finish(ctx context.Context, s *sessionState) error {
 	b.mu.Lock()
+	if b.sealing {
+		b.mu.Unlock()
+		return ErrClosing
+	}
 	if b.timer != nil {
 		b.timer.Stop()
 		b.timer = nil
 	}
+	b.takeBack()
+	if !s.Seal {
+		b.state.Session = nil
+		defer b.mu.Unlock()
+		log.Printf("broker: session closed; OpenBao was open before it, and is left so")
+		return b.save()
+	}
+	s.Closing, b.sealing = true, true
+	saveErr := b.save()
+	err := b.kitForClosing()
+	b.mu.Unlock()
+
+	if err == nil {
+		cctx, cancel := context.WithTimeout(ctx, closeLimit)
+		err = b.Opener.Close(cctx)
+		cancel()
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.takeBack()
+	b.sealing = false
+	if err != nil {
+		b.timer = time.AfterFunc(retryAfter, func() {
+			log.Printf("broker: trying again to seal OpenBao")
+			if err := b.finish(context.Background(), s); err != nil {
+				log.Printf("broker: %v", err)
+			}
+		})
+		return fmt.Errorf("OpenBao is NOT sealed; trying again in %s: %w", retryAfter, err)
+	}
+	b.state.Session = nil
+	log.Printf("broker: session closed, OpenBao sealed")
+	if err := b.save(); err != nil {
+		return err
+	}
+	return saveErr
+}
+
+// takeBack drops the kit from memory. Called with mu held.
+func (b *Broker) takeBack() {
 	b.Keys.Clear()
 	clear(b.vaultPass)
 	b.vaultPass = nil
-	b.state.Session = nil
-	saveErr := b.save()
-	b.mu.Unlock()
+}
 
-	if s.Seal {
-		if err := b.Opener.Close(ctx); err != nil {
-			return fmt.Errorf("sealing OpenBao: %w", err)
-		}
+// kitForClosing reads what the closing play needs. Called with mu held.
+func (b *Broker) kitForClosing() error {
+	key, err := b.Kit.Read(CredSessionKey)
+	if err != nil {
+		return err
 	}
-	log.Printf("broker: session closed")
-	return saveErr
+	err = b.Keys.Load(key, closeLimit)
+	clear(key)
+	if err != nil {
+		return err
+	}
+	b.vaultPass, err = b.Kit.Read(CredVaultPassword)
+	return err
 }
 
 // Status says whether a session is open.
@@ -343,16 +417,17 @@ func (b *Broker) Status() Status {
 
 func (b *Broker) status() Status {
 	if s := b.state.Session; s != nil {
-		return Status{Open: true, Until: s.Until, Thread: s.Thread}
+		return Status{Open: !s.Closing, Closing: s.Closing, Until: s.Until, Thread: s.Thread}
 	}
 	return Status{Locked: b.state.Locked}
 }
 
-// VaultPassword is for Ansible, while a session is open or being opened.
-func (b *Broker) VaultPassword() ([]byte, error) {
+// VaultPassword is for Ansible, while a session is open or being opened. While
+// one is closing it is only for the broker's own play (own).
+func (b *Broker) VaultPassword(own bool) ([]byte, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.vaultPass == nil || (b.state.Session == nil && !b.opening) {
+	if b.vaultPass == nil || (b.state.Session == nil && !b.opening) || (b.sealing && !own) {
 		return nil, ErrSealed
 	}
 	return append([]byte(nil), b.vaultPass...), nil
