@@ -8,6 +8,11 @@
 // thread made. Vault and shares files are left out of "clean": they are never
 // touched from Slack (the refusals), and the inventory keeps some uncommitted.
 //
+// Two ways on from work the thread did not start. The operator's "take over"
+// hands it every repository as it stands (Adopt). And a clean repository on
+// another branch, such as one merged and left there, may always be moved to
+// main or to a new branch, since nothing in it is lost.
+//
 // It guards against accidents, not against a Claude trying to get round it:
 // a shell command is read for its cd's, its git commands, and the files it
 // plainly writes (a redirection, tee, sed -i, cp, mv, rm, touch and the
@@ -79,12 +84,108 @@ func (g *Guard) Check(tool string, input json.RawMessage, cwd string) (string, b
 	case "Bash":
 		cmd, _ := in["command"].(string)
 		for _, c := range append(gitChanges(cmd, cwd), fileWrites(cmd, cwd)...) {
+			if c.leaves && g.mayLeave(c.dir) {
+				if err := g.made(c.dir, c.newBranch); err != nil {
+					return "the repository guard could not record what this thread owns", true
+				}
+				continue
+			}
 			if why, deny := g.touch(c.dir, c.newBranch); deny {
 				return why, true
 			}
 		}
 	}
 	return "", false
+}
+
+// made records a branch the thread creates in dir's repository. With none
+// (a move to main) nothing is recorded: the next change is checked afresh.
+func (g *Guard) made(dir, branch string) error {
+	if branch == "" {
+		return nil
+	}
+	top, err := Git(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	top = strings.TrimSpace(top)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	o := g.load()
+	r := o.Repos[top]
+	if r == nil {
+		r = &repo{}
+		o.Repos[top] = r
+	}
+	if !slices.Contains(r.Made, branch) {
+		r.Made = append(r.Made, branch)
+	}
+	return g.save(o)
+}
+
+// mayLeave reports whether dir's repository is clean and on a branch that is
+// not main, so that moving off that branch loses nothing.
+func (g *Guard) mayLeave(dir string) bool {
+	top, err := Git(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return false
+	}
+	top = strings.TrimSpace(top)
+	branch, err := Git(top, "branch", "--show-current")
+	if err != nil || slices.Contains(mains, strings.TrimSpace(branch)) {
+		return false
+	}
+	status, err := Git(top, "status", "--porcelain", "--untracked-files=all")
+	return err == nil && len(dirtyPaths(status)) == 0
+}
+
+// Adopt gives the thread every repository directly under root as it stands,
+// uncommitted changes and branch included: the operator handed their work
+// over. It returns the ones that are not clean and on main, for the thread to
+// be told of.
+func (g *Guard) Adopt(root string) ([]string, error) {
+	dirs, err := filepath.Glob(filepath.Join(root, "*", ".git"))
+	if err != nil {
+		return nil, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	o := g.load()
+	var notes []string
+	for _, d := range dirs {
+		top, err := Git(filepath.Dir(d), "rev-parse", "--show-toplevel")
+		if err != nil {
+			continue
+		}
+		top = strings.TrimSpace(top)
+		b, err := Git(top, "branch", "--show-current")
+		if err != nil {
+			continue
+		}
+		status, err := Git(top, "status", "--porcelain", "--untracked-files=all")
+		if err != nil {
+			continue
+		}
+		branch, dirty := strings.TrimSpace(b), len(dirtyPaths(status))
+		r := o.Repos[top]
+		if r == nil {
+			r = &repo{}
+			o.Repos[top] = r
+		}
+		onMain := slices.Contains(mains, branch)
+		if branch != "" && !onMain && !slices.Contains(r.Made, branch) {
+			r.Made = append(r.Made, branch)
+		}
+		if onMain && dirty == 0 {
+			continue
+		}
+		note := filepath.Base(top) + " on " + branch
+		if dirty > 0 {
+			note += fmt.Sprintf(" (%d uncommitted)", dirty)
+		}
+		notes = append(notes, note)
+	}
+	return notes, g.save(o)
 }
 
 // touch checks a change in the repository holding dir; newBranch is a branch
@@ -200,9 +301,10 @@ func (g *Guard) save(o *owned) error {
 
 // Message is what Claude is told about a step the guard denies.
 func Message(why string) string {
-	return "The repository guard denied this: " + why + ". Leave that repository alone: no edits, commits or " +
-		"branch changes in it from Slack. Tell the operator which repository and why; carry on with anything " +
-		"else the request needs, or end your turn."
+	return "The repository guard denied this: " + why + ". If the repository is clean and you need a branch of your " +
+		"own, switch it to main or a new branch first, in a command of its own. Otherwise leave it alone, tell the " +
+		"operator which repository and why, and that posting `take over` in this thread hands you their work as it " +
+		"stands; carry on with anything else the request needs, or end your turn."
 }
 
 // Forget is for tests and for a thread that is over.
@@ -217,6 +319,7 @@ func (g *Guard) Forget() error {
 type change struct {
 	dir       string
 	newBranch string
+	leaves    bool // only moves to main or a new branch
 }
 
 var splitter = regexp.MustCompile(`&&|\|\||[;|\n]`)
@@ -258,7 +361,7 @@ func gitChanges(cmd, cwd string) []change {
 			continue
 		}
 		if nb, changes := changesRepo(args[0], args[1:]); changes {
-			out = append(out, change{gdir, nb})
+			out = append(out, change{gdir, nb, leavesBranch(args[0], args[1:])})
 		}
 	}
 	return out
@@ -373,6 +476,33 @@ func changesRepo(sub string, args []string) (string, bool) {
 		}
 	}
 	return "", true // anything else may change it
+}
+
+// leavesBranch reports whether a git command does nothing but move to main or
+// to a new branch, without force: `git switch main`, `git switch -c x
+// origin/main` and the checkout forms of the same.
+func leavesBranch(sub string, args []string) bool {
+	create := map[string]string{"switch": "-c", "checkout": "-b"}[sub]
+	if create == "" {
+		return false
+	}
+	var plain []string
+	creates := false
+	for _, a := range args {
+		switch a = unquote(a); {
+		case a == create:
+			creates = true
+		case a == "-q", a == "--quiet", a == "--no-track", strings.HasPrefix(a, "2>"):
+		case strings.HasPrefix(a, "-"):
+			return false
+		default:
+			plain = append(plain, a)
+		}
+	}
+	if creates {
+		return len(plain) == 1 || len(plain) == 2
+	}
+	return len(plain) == 1 && slices.Contains(mains, plain[0])
 }
 
 func envAssigns(w []string) bool {

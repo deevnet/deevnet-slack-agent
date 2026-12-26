@@ -52,6 +52,7 @@ type fakeTurn struct {
 	events []claude.Event
 	result *claude.Result
 	err    error
+	in     claude.TurnInput
 	resume string
 	auto   bool
 	called bool
@@ -59,7 +60,7 @@ type fakeTurn struct {
 }
 
 func (f *fakeTurn) Turn(_ context.Context, in claude.TurnInput, on func(claude.Event)) (*claude.Result, error) {
-	f.resume, f.auto, f.called = in.Resume, in.Auto, true
+	f.in, f.resume, f.auto, f.called = in, in.Resume, in.Auto, true
 	if f.wait != nil {
 		<-f.wait
 	}
@@ -216,6 +217,16 @@ type fakeTerm struct {
 	held     bool
 	marked   int
 	released int
+	session  string // what Latest offers
+	busy     bool
+	taken    string
+}
+
+func (f *fakeTerm) Latest() (string, bool, bool) { return f.session, f.busy, f.session != "" }
+
+func (f *fakeTerm) Take(thread string) error {
+	f.taken, f.held = thread, false
+	return nil
 }
 
 func (f *fakeTerm) Held() (time.Time, string, bool) {
@@ -245,5 +256,47 @@ func TestASlackTurnIsMarkedWhileItRuns(t *testing.T) {
 	(&Sessions{Slack: &fakeSlack{}, Claude: tu, Store: mapStore{}, Term: tm}).Handle(context.Background(), msg)
 	if !tu.called || tm.marked != 1 || tm.released != 1 {
 		t.Fatalf("called %v, marked %d, released %d", tu.called, tm.marked, tm.released)
+	}
+}
+
+func takeOverWith(text string, tm *fakeTerm) (*fakeSlack, *fakeTurn) {
+	sl, tu := &fakeSlack{}, &fakeTurn{result: ok("x")}
+	m := msg
+	m.Text = text
+	(&Sessions{Slack: sl, Claude: tu, Store: mapStore{}, Term: tm, Adopt: func(string) ([]string, error) {
+		return []string{"deevnet-docs on fix-x (2 uncommitted)"}, nil
+	}}).Handle(context.Background(), m)
+	return sl, tu
+}
+
+func TestTakeOverCarriesTheTerminalSessionOn(t *testing.T) {
+	tm := &fakeTerm{held: true, session: "s-term"}
+	sl, tu := takeOverWith("Take over: finish the PR", tm)
+	if !tu.called || tu.in.Resume != "s-term" || !tu.in.Fork || tm.taken != msg.Thread {
+		t.Fatalf("called %v with %+v, taken by %q", tu.called, tu.in, tm.taken)
+	}
+	if !strings.HasSuffix(tu.in.Prompt, "finish the PR") || !strings.Contains(tu.in.Prompt, "deevnet-docs on fix-x") {
+		t.Fatalf("prompt = %q", tu.in.Prompt)
+	}
+	if !strings.Contains(sl.all(), "deevnet-docs on fix-x (2 uncommitted)") {
+		t.Fatalf("thread shows %q", sl.all())
+	}
+}
+
+func TestTakeOverOfABusyTerminalWantsAnyway(t *testing.T) {
+	tm := &fakeTerm{held: true, session: "s-term", busy: true}
+	sl, tu := takeOverWith("take over", tm)
+	if tu.called || tm.taken != "" || !strings.Contains(sl.all(), "take over anyway") {
+		t.Fatalf("called %v, taken by %q, thread shows %q", tu.called, tm.taken, sl.all())
+	}
+	if _, tu = takeOverWith("take over anyway", tm); !tu.called || tu.in.Resume != "s-term" {
+		t.Fatalf("anyway: called %v with %+v", tu.called, tu.in)
+	}
+}
+
+func TestTakeOverWithNoTerminalSession(t *testing.T) {
+	_, tu := takeOverWith("take over", &fakeTerm{})
+	if !tu.called || tu.in.Resume != "" || tu.in.Fork {
+		t.Fatalf("called %v with %+v", tu.called, tu.in)
 	}
 }

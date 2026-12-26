@@ -6,6 +6,11 @@
 //
 // A lock names the claude process and its start time, so a lock whose process
 // has gone, or whose process ID was reused, is stale and ignored.
+//
+// Work is handed over by the operator's word. "take over" in Slack carries the
+// latest terminal session on there and sets its lock aside, though the
+// terminal is still open; the next prompt typed at the terminal takes the work
+// back, and that session is told what happened meanwhile.
 package termlock
 
 import (
@@ -17,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,7 +32,12 @@ import (
 // the hooks can tell a Slack turn from a terminal session.
 const SlackEnv = "DEEVNET_SLACK_TURN"
 
-const slackMark = "slack-turn.json"
+const (
+	slackMark = "slack-turn.json"
+	lastMark  = "last-session.json" // the last terminal session to end
+)
+
+const freshFor = 7 * 24 * time.Hour // an ended session older than this is not taken over
 
 // DefaultDir is where locks are kept: beside the agent's state.
 func DefaultDir() string {
@@ -47,6 +58,20 @@ type Lock struct {
 	Session string    `json:"session,omitempty"`
 	Dir     string    `json:"cwd,omitempty"`
 	Since   time.Time `json:"since"`
+
+	Transcript string `json:"transcript,omitempty"`
+	// Busy is set from a prompt until its turn ends. A turn the operator
+	// interrupts leaves it set, so it is a reason to ask, not to refuse.
+	Busy bool `json:"busy,omitempty"`
+	// Taken is set once Slack has carried the session on: the lock no longer
+	// holds Slack off, until the next prompt at the terminal.
+	Taken *Taken `json:"taken,omitempty"`
+}
+
+// Taken is where a session went: the Slack thread that carried it on.
+type Taken struct {
+	Thread string    `json:"thread"`
+	At     time.Time `json:"at"`
 }
 
 // alive reports whether the process the lock names is still the one running.
@@ -58,8 +83,9 @@ func (l Lock) alive() bool {
 var safeID = regexp.MustCompile(`^[A-Za-z0-9-]{1,100}$`)
 
 type hookInput struct {
-	Session string `json:"session_id"`
-	Dir     string `json:"cwd"`
+	Session    string `json:"session_id"`
+	Dir        string `json:"cwd"`
+	Transcript string `json:"transcript_path"`
 }
 
 // HookStart is the SessionStart hook. In a terminal session it writes the
@@ -82,25 +108,91 @@ func HookStart(dir string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := write(dir, h.Session+".json", Lock{PID: pid, Start: st, Session: h.Session, Dir: h.Dir, Since: time.Now()}); err != nil {
+	// SessionStart also runs when a session is compacted, mid-turn: what is
+	// known of a session still running is kept.
+	l, ok := read(dir, h.Session+".json")
+	if !ok || l.PID != pid || l.Start != st {
+		l = Lock{PID: pid, Start: st, Session: h.Session, Dir: h.Dir, Since: time.Now()}
+		// Opened again after Slack carried it on: its first prompt is told so.
+		if last, ok := read(dir, lastMark); ok && last.Session == h.Session {
+			l.Taken = last.Taken
+		}
+	}
+	l.Transcript = h.Transcript
+	if err := write(dir, h.Session+".json", l); err != nil {
 		return err
 	}
 	if l, ok := read(dir, slackMark); ok && l.alive() {
 		msg := "A Slack session of the Deevnet Agent is running a turn on this checkout (since " +
 			l.Since.Format("15:04") + "). It will finish its turn; no new Slack turn starts while this " +
 			"terminal session is open. Leave the repositories it is working in alone until it has finished."
-		return json.NewEncoder(out).Encode(map[string]any{
-			"systemMessage": "⚠ " + msg,
-			"hookSpecificOutput": map[string]string{
-				"hookEventName":     "SessionStart",
-				"additionalContext": msg,
-			},
-		})
+		return tell(out, "SessionStart", msg)
 	}
 	return nil
 }
 
-// HookEnd is the SessionEnd hook: it removes a terminal session's lock.
+// tell shows msg to the operator and gives it to Claude.
+func tell(out io.Writer, event, msg string) error {
+	return json.NewEncoder(out).Encode(map[string]any{
+		"systemMessage": "⚠ " + msg,
+		"hookSpecificOutput": map[string]string{
+			"hookEventName":     event,
+			"additionalContext": msg,
+		},
+	})
+}
+
+// HookPrompt is the UserPromptSubmit hook: a prompt at the terminal marks the
+// session busy, and takes back work that Slack had carried on. slackSession
+// gives a thread's session, so the operator can open it here instead.
+func HookPrompt(dir string, in io.Reader, out io.Writer, slackSession func(thread string) string) error {
+	return update(dir, in, func(l *Lock) error {
+		l.Busy = true
+		if l.Taken == nil {
+			return nil
+		}
+		msg := "Slack carried this work on from " + l.Taken.At.Format("2006-01-02 15:04") + ", and this terminal " +
+			"session has not seen what was done there. Check each repository's branch, status and recent commits, and " +
+			"any open pull requests, before relying on what this session remembers. This prompt takes the work back: " +
+			"Slack starts no new turn until it is told `take over` again."
+		if id := slackSession(l.Taken.Thread); safeID.MatchString(id) {
+			msg += " To carry on with everything said in Slack instead, leave this session and run: claude --resume " + id
+		}
+		if m, ok := read(dir, slackMark); ok && m.alive() {
+			msg += " A Slack turn is still running: leave the repositories it is working in alone until it has finished."
+		}
+		l.Taken = nil
+		return tell(out, "UserPromptSubmit", msg)
+	})
+}
+
+// HookStop is the Stop hook: the turn is over, and the session waits.
+func HookStop(dir string, in io.Reader) error {
+	return update(dir, in, func(l *Lock) error { l.Busy = false; return nil })
+}
+
+// update changes the lock of the terminal session a hook ran in. A session
+// with no lock (started before the hooks were installed) is left alone.
+func update(dir string, in io.Reader, change func(*Lock) error) error {
+	if os.Getenv(SlackEnv) != "" {
+		return nil
+	}
+	h, err := readHook(in)
+	if err != nil {
+		return err
+	}
+	l, ok := read(dir, h.Session+".json")
+	if !ok {
+		return nil
+	}
+	if err := change(&l); err != nil {
+		return err
+	}
+	return write(dir, h.Session+".json", l)
+}
+
+// HookEnd is the SessionEnd hook: it removes a terminal session's lock, and
+// remembers the session, so it can still be taken over from Slack.
 func HookEnd(dir string, in io.Reader) error {
 	if os.Getenv(SlackEnv) != "" {
 		return nil
@@ -108,6 +200,12 @@ func HookEnd(dir string, in io.Reader) error {
 	h, err := readHook(in)
 	if err != nil {
 		return err
+	}
+	if l, ok := read(dir, h.Session+".json"); ok {
+		l.Busy, l.Since = false, time.Now()
+		if err := write(dir, lastMark, l); err != nil {
+			return err
+		}
 	}
 	if err := os.Remove(filepath.Join(dir, h.Session+".json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -126,27 +224,89 @@ func readHook(in io.Reader) (hookInput, error) {
 	return h, nil
 }
 
-// Held returns a live terminal lock, if any. Stale locks are removed.
+// Held returns a live terminal lock that Slack has not taken over, if any.
+// Stale locks are removed.
 func Held(dir string) (Lock, bool) {
+	for _, l := range live(dir) {
+		if l.Taken == nil {
+			return l, true
+		}
+	}
+	return Lock{}, false
+}
+
+// live returns the locks of the terminal sessions now running, the one worked
+// in last first. Stale locks are removed.
+func live(dir string) []Lock {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return Lock{}, false
+		return nil
 	}
+	var out []Lock
 	for _, e := range entries {
 		name := e.Name()
-		if name == slackMark || !strings.HasSuffix(name, ".json") {
+		if name == slackMark || name == lastMark || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		l, ok := read(dir, name)
 		if !ok {
 			continue
 		}
-		if l.alive() {
-			return l, true
+		if !l.alive() {
+			_ = os.Remove(filepath.Join(dir, name))
+			continue
 		}
-		_ = os.Remove(filepath.Join(dir, name))
+		out = append(out, l)
 	}
-	return Lock{}, false
+	slices.SortStableFunc(out, func(a, b Lock) int { return b.worked().Compare(a.worked()) })
+	return out
+}
+
+// worked is when the session last did something: its transcript's time.
+func (l Lock) worked() time.Time {
+	if fi, err := os.Stat(l.Transcript); err == nil {
+		return fi.ModTime()
+	}
+	return l.Since
+}
+
+// Latest is the terminal session to take over: the open one worked in last,
+// or, with none open, the last to end. busy says an open session is in the
+// middle of a turn.
+func Latest(dir string) (l Lock, busy, ok bool) {
+	open := live(dir)
+	for _, o := range open {
+		busy = busy || (o.Busy && o.Taken == nil)
+	}
+	for _, o := range open {
+		if o.Taken == nil {
+			return o, busy, true
+		}
+	}
+	if l, ok := read(dir, lastMark); ok && l.Taken == nil && time.Since(l.Since) < freshFor {
+		return l, false, true
+	}
+	return Lock{}, false, false
+}
+
+// Take sets every open terminal session's lock aside for a Slack thread, and
+// marks the last ended one as carried on there.
+func Take(dir, thread string) error {
+	t := &Taken{Thread: thread, At: time.Now()}
+	for _, l := range live(dir) {
+		if l.Taken != nil {
+			continue
+		}
+		l.Taken = t
+		if err := write(dir, l.Session+".json", l); err != nil {
+			return err
+		}
+	}
+	if l, ok := read(dir, lastMark); ok && l.Taken == nil {
+		l.Taken = t
+		return write(dir, lastMark, l)
+	}
+	return nil
 }
 
 // SlackTurn marks a Slack turn as running until the returned func is called.

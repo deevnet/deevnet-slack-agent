@@ -36,26 +36,44 @@ before every tool call, in every mode, so auto mode doesn't loosen them. The CLI
 `deevnet-slack-agent mcp-approve` is started for each turn and reaches the agent over a private
 Unix socket.
 
-**The terminal comes first.** Two user-scope hooks keep a lock while a terminal Claude Code
-session runs, and a message that arrives meanwhile is answered ⛔ with when and where the terminal
-session started. A terminal session that starts during a Slack turn is warned in its first lines.
+**The terminal comes first, until you hand over.** User-scope hooks keep a lock while a terminal
+Claude Code session runs, and a message that arrives meanwhile is answered ⛔ with when and where
+the terminal session started. A terminal session that starts during a Slack turn is warned in its
+first lines.
+
+**Post `take over` to carry the terminal's work on in a thread.** Nothing has to be saved, closed or
+checked out first:
+
+- The thread goes on from a copy of the terminal's conversation: the session worked in last, open or
+  closed in the past week. Add what to do if you like: `take over: finish the pull request`.
+- The repositories in `/srv/dvnt` are the thread's as they stand, branches and uncommitted changes
+  included, and the thread says which are not clean and on `main`.
+- The open terminal session no longer holds Slack off. If it is in the middle of a turn, or waiting
+  there for an approval, the thread says so and wants `take over anyway`.
+- The next prompt you type at the terminal takes the work back. That session is told that Slack
+  carried on, to check the repositories first, and how to open the Slack conversation there instead
+  (`claude --resume <id>`).
+
 The hooks, in `~/.claude/settings.json` (the Builder role installs them):
 
 ```json
 "hooks": {
-  "SessionStart": [{"hooks": [{"type": "command", "command": "deevnet-slack-agent terminal-lock start"}]}],
-  "SessionEnd":   [{"hooks": [{"type": "command", "command": "deevnet-slack-agent terminal-lock end"}]}]
+  "SessionStart":     [{"hooks": [{"type": "command", "command": "deevnet-slack-agent terminal-lock start"}]}],
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "deevnet-slack-agent terminal-lock prompt"}]}],
+  "Stop":             [{"hooks": [{"type": "command", "command": "deevnet-slack-agent terminal-lock stop"}]}],
+  "SessionEnd":       [{"hooks": [{"type": "command", "command": "deevnet-slack-agent terminal-lock end"}]}]
 }
 ```
 
 A Slack turn's own CLI is marked (`DEEVNET_SLACK_TURN`), so the hooks leave it alone. A lock
 names the `claude` process and its start time, so one left by a session that died is ignored.
 
-**The repository guard.** A Slack thread leaves alone a repository you left with uncommitted
+**The repository guard.** Without a `take over`, a Slack thread leaves alone a repository you left with uncommitted
 changes, or on a branch the thread didn't make. The first time a thread changes a repository (an
 edit, or a git command that changes it), the repository must be clean and on `main`. The thread
 then owns it, and may go on changing it while it stays on `main` or on a branch the thread made.
-Vault and shares files don't count against "clean", since they are never touched from Slack. The
+A clean repository on another branch, such as one merged and left there, may be moved to `main` or to
+a new branch, and is the thread's from there. Vault and shares files don't count against "clean", since they are never touched from Slack. The
 guard runs in the same hook as the refusals, in every mode. It reads a shell command for its `cd`s,
 its git commands, and the files it plainly writes: a redirection, `tee`, `sed -i` or `perl -i`, and
 `cp`, `mv`, `rm`, `touch`, `mkdir` and the like. It is there to stop accidents, not a determined

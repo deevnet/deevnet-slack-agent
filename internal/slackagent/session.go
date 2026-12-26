@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,11 +34,15 @@ type Turns interface {
 }
 
 // Terminal keeps the terminal first: Held reports a terminal session that is
-// running, and SlackTurn marks a Slack turn as running until its release is
-// called.
+// running and not handed over, and SlackTurn marks a Slack turn as running
+// until its release is called. Latest is the terminal session `take over`
+// carries on, busy if one is in the middle of a turn, and Take hands the
+// terminal's sessions to a thread.
 type Terminal interface {
 	Held() (since time.Time, dir string, held bool)
 	SlackTurn() (release func(), err error)
+	Latest() (session string, busy, ok bool)
+	Take(thread string) error
 }
 
 // Store remembers each thread's session and mode.
@@ -58,6 +63,9 @@ type Sessions struct {
 	Turns  Turns            // nil: no approvals
 	Term   Terminal         // nil: no terminal lock
 	Now    func() time.Time // for tests; time.Now if nil
+	// Adopt hands a thread the repositories as they stand, for `take over`,
+	// and names those not clean and on main.
+	Adopt func(thread string) ([]string, error)
 	// Check is the transcript check after a turn: the line to post, or "".
 	Check func(ctx context.Context, thread, session string) string
 
@@ -68,6 +76,64 @@ const (
 	busyText   = "Another turn is still running. Send this again when it has finished."
 	manualText = "Back to manual: Claude asks before each step your settings don't allow."
 )
+
+// takeOver is the operator's word that the work at the terminal goes on in
+// this thread: `take over`, with `anyway` when the terminal is in the middle
+// of a turn, and then, if they like, what to do.
+var takeOver = regexp.MustCompile(`(?is)^\s*take\s?over\b(\s+anyway\b)?[\s:,.;-]*(.*)$`)
+
+const midTurnText = "The terminal session is in the middle of a turn, or waiting there for an approval. " +
+	"Post `take over anyway` to carry it on here regardless; what that turn is doing now may be repeated."
+
+// handOver takes the terminal's work into the message's thread and returns the
+// session to carry on (a copy of) and the prompt, or false if it did not.
+func (s *Sessions) handOver(ctx context.Context, m Message, anyway bool, ask string) (session, prompt string, ok bool) {
+	refuse := func(text string) (string, string, bool) {
+		if _, err := s.Slack.Post(ctx, m.Channel, m.Thread, text); err != nil {
+			log.Printf("slack: replying in thread %s: %v", m.Thread, err)
+		}
+		if err := s.Slack.React(ctx, m.Channel, m.TS, "no_entry"); err != nil {
+			log.Printf("slack: marking message %s: %v", m.TS, err)
+		}
+		return "", "", false
+	}
+	session, busy, found := s.Term.Latest()
+	if busy && !anyway {
+		return refuse(midTurnText)
+	}
+	var repos []string
+	if s.Adopt != nil {
+		var err error
+		if repos, err = s.Adopt(m.Thread); err != nil {
+			log.Printf("guard: handing the repositories to thread %s: %v", m.Thread, err)
+			return refuse("Couldn't hand the repositories over: " + clip(err.Error(), 300))
+		}
+	}
+	if err := s.Term.Take(m.Thread); err != nil {
+		log.Printf("termlock: handing the terminal to thread %s: %v", m.Thread, err)
+		return refuse("Couldn't take over from the terminal: " + clip(err.Error(), 300))
+	}
+	state := "every repository is clean and on main"
+	if len(repos) > 0 {
+		state = strings.Join(repos, "; ")
+	}
+	said := "Carrying on the terminal's session here."
+	if !found {
+		session = ""
+		said = "There is no terminal session to carry on, but its repositories are this thread's now."
+	}
+	if _, err := s.Slack.Post(ctx, m.Channel, m.Thread, said+" As they stand: "+state+"."); err != nil {
+		log.Printf("slack: replying in thread %s: %v", m.Thread, err)
+	}
+	prompt = "[The operator has left the terminal and carries this work on from Slack, in this thread. The " +
+		"repositories are handed to you as they stand: " + state + ". Steps the settings do not allow are put to " +
+		"the operator here, and some, such as merging, are refused from Slack.]\n\n"
+	if ask = strings.TrimSpace(ask); ask == "" {
+		ask = "Say in a few lines where the work stands, then carry on with the next step already agreed. If none " +
+			"is, say what you suggest and end your turn."
+	}
+	return session, prompt + ask, true
+}
 
 func (s *Sessions) Handle(ctx context.Context, m Message) {
 	if !s.busy.TryLock() {
@@ -92,10 +158,23 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 		return
 	}
 
+	resume, _ := s.Store.Get(m.Thread)
+	prompt, fork := m.Text, false
 	if s.Term != nil {
+		if w := takeOver.FindStringSubmatch(m.Text); w != nil {
+			session, p, ok := s.handOver(ctx, m, w[1] != "", w[2])
+			if !ok {
+				return
+			}
+			prompt = p
+			if session != "" {
+				resume, fork = session, true
+			}
+		}
 		if since, dir, held := s.Term.Held(); held {
 			text := fmt.Sprintf("A Claude session is open in a terminal on the Builder (since %s, in %s). "+
-				"The terminal comes first: send this again once it has ended.", since.Format("15:04"), dir) // Post escapes
+				"The terminal comes first: send this again once it has ended, or post `take over` to carry that "+
+				"session on here.", since.Format("15:04"), dir) // Post escapes
 			if _, err := s.Slack.Post(ctx, m.Channel, m.Thread, text); err != nil {
 				log.Printf("slack: replying in thread %s: %v", m.Thread, err)
 			}
@@ -121,7 +200,6 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 			log.Printf("slack: marking message %s: %v", m.TS, err)
 		}
 	}
-	resume, _ := s.Store.Get(m.Thread)
 	out := &stream{slack: s.Slack, ctx: ctx, channel: m.Channel, thread: m.Thread, now: s.Now}
 	turn := newID()
 	if s.Turns != nil {
@@ -133,7 +211,7 @@ func (s *Sessions) Handle(ctx context.Context, m Message) {
 		defer s.Turns.End(turn)
 	}
 
-	res, err := s.Claude.Turn(ctx, claude.TurnInput{Prompt: m.Text, Resume: resume, ID: turn, Auto: auto, Thread: m.Thread}, func(ev claude.Event) {
+	res, err := s.Claude.Turn(ctx, claude.TurnInput{Prompt: prompt, Resume: resume, Fork: fork, ID: turn, Auto: auto, Thread: m.Thread}, func(ev claude.Event) {
 		switch ev.Kind {
 		case claude.KindInit:
 			// Recorded at once, so the thread can be carried on even if

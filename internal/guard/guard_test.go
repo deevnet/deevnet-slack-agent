@@ -125,7 +125,7 @@ func TestReadsAndFilesOutsideRepositoriesAreNotGuarded(t *testing.T) {
 
 func TestTheGitCommandsAreFoundWhereTheyRun(t *testing.T) {
 	got := gitChanges(`cd /srv/dvnt/a && git add -A && git -C ../b commit -m "x"; GIT_EDITOR=true git rebase main | cat; echo git push`, "/srv/dvnt")
-	want := []change{{"/srv/dvnt/a", ""}, {"/srv/dvnt/b", ""}, {"/srv/dvnt/a", ""}}
+	want := []change{{dir: "/srv/dvnt/a"}, {dir: "/srv/dvnt/b"}, {dir: "/srv/dvnt/a"}}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -174,6 +174,78 @@ func TestShellWritesAreGuardedAsEdits(t *testing.T) {
 	for _, c := range allowed {
 		if why, deny := g.Check("Bash", bash(c), out); deny {
 			t.Errorf("%q: denied: %s", c, why)
+		}
+	}
+}
+
+func TestTakeOverAdoptsTheWorkAsItStands(t *testing.T) {
+	root := t.TempDir()
+	r, clean := repoAt(t, filepath.Join(root, "r")), repoAt(t, filepath.Join(root, "clean"))
+	git(t, r, "switch", "-q", "-c", "operators-branch")
+	os.WriteFile(filepath.Join(r, "half-done.txt"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(r, "vault.yml"), []byte("not a secret"), 0o600)
+	g := newGuard(t)
+	if _, deny := g.Check("Edit", edit(filepath.Join(r, "a")), r); !deny {
+		t.Fatal("allowed before the take over")
+	}
+	notes, err := g.Adopt(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0] != "r on operators-branch (1 uncommitted)" {
+		t.Fatalf("notes = %q", notes)
+	}
+	for _, c := range []string{"git commit -am x", "git push", "git switch main"} {
+		if why, deny := g.Check("Bash", bash(c), r); deny {
+			t.Errorf("%q denied after the take over: %s", c, why)
+		}
+	}
+	if why, deny := g.Check("Edit", edit(filepath.Join(clean, "a")), r); deny {
+		t.Errorf("the clean repository denied: %s", why)
+	}
+	other := &Guard{Dir: g.Dir, Thread: "1766500000.000200"}
+	if _, deny := other.Check("Edit", edit(filepath.Join(r, "a")), r); !deny {
+		t.Error("another thread may change it too")
+	}
+	git(t, r, "stash", "-q", "-u")
+	git(t, r, "switch", "-q", "-c", "made-later-at-the-terminal")
+	if _, deny := g.Check("Bash", bash("git commit --allow-empty -m x"), r); !deny {
+		t.Error("a branch made after the take over is the thread's")
+	}
+}
+
+func TestACleanRepoLeftOnAMergedBranchMayBeMovedOff(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	git(t, r, "switch", "-q", "-c", "merged-long-ago")
+	for _, c := range []string{"git commit --allow-empty -m x", "git switch -f main", "git switch -C merged-long-ago",
+		"git checkout -- main", "git switch other", "git switch main && git pull", "git push"} {
+		if _, deny := newGuard(t).Check("Bash", bash(c), r); !deny {
+			t.Errorf("%q allowed", c)
+		}
+	}
+	g := newGuard(t)
+	if why, deny := g.Check("Bash", bash("git switch main"), r); deny {
+		t.Fatalf("moving to main denied: %s", why)
+	}
+	if _, deny := g.Check("Edit", edit(filepath.Join(r, "a")), r); !deny {
+		t.Fatal("moving off made the branch the thread's")
+	}
+	if why, deny := g.Check("Bash", bash("git switch -c mine main"), r); deny {
+		t.Fatalf("a new branch denied: %s", why)
+	}
+	git(t, r, "switch", "-q", "-c", "mine", "main")
+	if why, deny := g.Check("Edit", edit(filepath.Join(r, "a")), r); deny {
+		t.Fatalf("its own new branch denied: %s", why)
+	}
+}
+
+func TestADirtyRepoMayNotBeMovedOff(t *testing.T) {
+	r := repoAt(t, filepath.Join(t.TempDir(), "r"))
+	git(t, r, "switch", "-q", "-c", "operators-branch")
+	os.WriteFile(filepath.Join(r, "half-done.txt"), []byte("x"), 0o644)
+	for _, c := range []string{"git switch main", "git checkout -b mine"} {
+		if _, deny := newGuard(t).Check("Bash", bash(c), r); !deny {
+			t.Errorf("%q allowed on uncommitted work", c)
 		}
 	}
 }

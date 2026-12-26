@@ -42,6 +42,7 @@ type Runner struct {
 type TurnInput struct {
 	Prompt string // sent on standard input
 	Resume string // the session to carry on; empty starts one
+	Fork   bool   // carry on a copy of Resume, leaving that session as it is
 	ID     string // names the turn to the prompt tool
 	Auto   bool   // run in the CLI's auto mode instead of default
 	Thread string // the Slack thread, for the repository guard
@@ -97,6 +98,15 @@ func Args(resume string, auto bool, extra ...string) []string {
 	a = append(a, extra...)
 	a = append(a, "--disallowedTools")
 	return append(a, Refused...)
+}
+
+// forkArgs has the CLI copy the session it resumes: a terminal session taken
+// over may still be open, and two processes must not write one transcript.
+func forkArgs(t TurnInput) []string {
+	if t.Fork && t.Resume != "" {
+		return []string{"--fork-session"}
+	}
+	return nil
 }
 
 // approveArgs names the prompt tool for one turn: an MCP server started from
@@ -193,7 +203,7 @@ func (r Runner) Turn(ctx context.Context, t TurnInput, onEvent func(Event)) (*Re
 	if bin == "" {
 		bin = "claude"
 	}
-	cmd := exec.CommandContext(ctx, bin, Args(t.Resume, t.Auto, append(r.hookArgs(), r.approveArgs(t.ID)...)...)...)
+	cmd := exec.CommandContext(ctx, bin, Args(t.Resume, t.Auto, append(forkArgs(t), append(r.hookArgs(), r.approveArgs(t.ID)...)...)...)...)
 	cmd.Dir = r.Dir
 	cmd.Env = append(env(token, t.ID, t.Thread), r.Env...)
 	cmd.Stdin = strings.NewReader(t.Prompt)

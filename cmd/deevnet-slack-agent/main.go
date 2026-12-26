@@ -96,7 +96,7 @@ func terminalLock(args []string, in io.Reader, out, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", termlock.DefaultDir(), "where locks are kept")
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "terminal-lock: start or end")
+		fmt.Fprintln(stderr, "terminal-lock: start, prompt, stop or end")
 		return 0
 	}
 	if err := fs.Parse(args[1:]); err != nil {
@@ -106,6 +106,17 @@ func terminalLock(args []string, in io.Reader, out, stderr io.Writer) int {
 	switch args[0] {
 	case "start":
 		err = termlock.HookStart(*dir, in, out)
+	case "prompt":
+		err = termlock.HookPrompt(*dir, in, out, func(thread string) string {
+			store, err := sessions.Open(filepath.Join(filepath.Dir(*dir), "sessions.json"))
+			if err != nil {
+				return ""
+			}
+			id, _ := store.Get(thread)
+			return id
+		})
+	case "stop":
+		err = termlock.HookStop(*dir, in)
 	case "end":
 		err = termlock.HookEnd(*dir, in)
 	default:
@@ -126,6 +137,13 @@ func (t terminal) Held() (time.Time, string, bool) {
 }
 
 func (t terminal) SlackTurn() (func(), error) { return termlock.SlackTurn(t.dir) }
+
+func (t terminal) Latest() (string, bool, bool) {
+	l, busy, ok := termlock.Latest(t.dir)
+	return l.Session, busy, ok
+}
+
+func (t terminal) Take(thread string) error { return termlock.Take(t.dir, thread) }
 
 // mcpApprove serves the prompt tool on standard input and output, which
 // carry MCP: nothing else may be written to standard output.
@@ -246,6 +264,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Store: store,
 		Turns: approvals,
 		Term:  terminal{cfg.lockDir},
+		Adopt: func(thread string) ([]string, error) {
+			return (&guard.Guard{Dir: cfg.guardDir, Thread: thread}).Adopt(cfg.workDir)
+		},
 	}
 	// After every turn: the agent's own tokens, which the CLI's environment
 	// holds; and, with the broker, the work-session kit.

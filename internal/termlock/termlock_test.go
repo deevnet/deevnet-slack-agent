@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeProc builds a /proc with a claude process (pid 50, started at tick
@@ -97,5 +98,104 @@ func TestABadSessionIDIsRefused(t *testing.T) {
 		if err := HookEnd(t.TempDir(), strings.NewReader(in)); err == nil {
 			t.Errorf("%s accepted", in)
 		}
+	}
+}
+
+// hook is the input of a hook in session id.
+func hook(id string) *strings.Reader {
+	return strings.NewReader(`{"session_id":"` + id + `","cwd":"/srv/dvnt"}`)
+}
+
+func noSlack(string) string { return "" }
+
+func TestTakeOverAndTheWayBack(t *testing.T) {
+	t.Setenv(SlackEnv, "")
+	procRoot = fakeProc(t)
+	defer func() { procRoot = "/proc" }()
+	dir := t.TempDir()
+	write(dir, "s-1.json", Lock{PID: 50, Start: 1234, Session: "s-1"})
+	out := &bytes.Buffer{}
+
+	if err := HookPrompt(dir, hook("s-1"), out, noSlack); err != nil || out.Len() != 0 {
+		t.Fatalf("an ordinary prompt: %v, says %q", err, out)
+	}
+	if l, busy, ok := Latest(dir); !ok || !busy || l.Session != "s-1" {
+		t.Fatalf("mid-turn: %+v, busy %v, %v", l, busy, ok)
+	}
+	if err := HookStop(dir, hook("s-1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, busy, _ := Latest(dir); busy {
+		t.Fatal("busy after its turn ended")
+	}
+
+	if err := Take(dir, "100.1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := Held(dir); held {
+		t.Fatal("the idle terminal still holds Slack off")
+	}
+	if _, _, ok := Latest(dir); ok {
+		t.Fatal("a session already taken over is offered again")
+	}
+
+	err := HookPrompt(dir, hook("s-1"), out, func(thread string) string { return "slack-of-" + strings.ReplaceAll(thread, ".", "-") })
+	if err != nil || !strings.Contains(out.String(), "UserPromptSubmit") || !strings.Contains(out.String(), "claude --resume slack-of-100-1") {
+		t.Fatalf("the terminal was not told: %v, %q", err, out)
+	}
+	if _, held := Held(dir); !held {
+		t.Fatal("a prompt at the terminal did not take the work back")
+	}
+	out.Reset()
+	if err := HookPrompt(dir, hook("s-1"), out, noSlack); err != nil || out.Len() != 0 {
+		t.Fatalf("told twice: %v, %q", err, out)
+	}
+}
+
+func TestAClosedSessionCanBeTakenOver(t *testing.T) {
+	t.Setenv(SlackEnv, "")
+	procRoot = fakeProc(t)
+	defer func() { procRoot = "/proc" }()
+	dir := t.TempDir()
+	write(dir, "s-1.json", Lock{PID: 50, Start: 1234, Session: "s-1", Busy: true})
+	if err := HookEnd(dir, hook("s-1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := Held(dir); held {
+		t.Fatal("a closed session holds the lock")
+	}
+	if l, busy, ok := Latest(dir); !ok || busy || l.Session != "s-1" {
+		t.Fatalf("got %+v, busy %v, %v", l, busy, ok)
+	}
+	if err := Take(dir, "100.1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := Latest(dir); ok {
+		t.Fatal("offered again after it was taken over")
+	}
+	// An old one is not worth carrying on.
+	write(dir, lastMark, Lock{Session: "s-0", Since: time.Now().Add(-freshFor - time.Hour)})
+	if _, _, ok := Latest(dir); ok {
+		t.Fatal("a session that ended long ago is offered")
+	}
+}
+
+func TestTheOpenSessionWorkedInLastIsTheOne(t *testing.T) {
+	procRoot = fakeProc(t)
+	defer func() { procRoot = "/proc" }()
+	dir, tr := t.TempDir(), t.TempDir()
+	for i, id := range []string{"newer", "older"} {
+		f := filepath.Join(tr, id)
+		os.WriteFile(f, nil, 0o600)
+		at := time.Now().Add(-time.Duration(i) * time.Hour)
+		os.Chtimes(f, at, at)
+		write(dir, id+".json", Lock{PID: 50, Start: 1234, Session: id, Transcript: f})
+	}
+	if l, _, ok := Latest(dir); !ok || l.Session != "newer" {
+		t.Fatalf("got %+v", l)
+	}
+	Take(dir, "100.1")
+	if _, held := Held(dir); held {
+		t.Fatal("one of two open sessions still holds Slack off")
 	}
 }
