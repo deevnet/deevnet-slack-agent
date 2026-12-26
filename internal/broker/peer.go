@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -66,8 +67,16 @@ func ancestry(pid int) []int {
 	return out
 }
 
+// python matches the interpreter a playbook runs under.
+var python = regexp.MustCompile(`^python[0-9.]*$`)
+
+// pythonFlags matches interpreter options that take no value and do not name
+// other code to run. Fedora's scripts start with `python3 -P`. Not -c or -m,
+// which run something else, nor -W or -X, which take a value.
+var pythonFlags = regexp.MustCompile(`^-[bBdEiIOPqsSuv]+$`)
+
 // isPlaybook reports whether a process is ansible-playbook: its program, or
-// the script its interpreter runs, is named so. Only a playbook is given the
+// the script its Python runs, is named so. Only a playbook is given the
 // vault password: not ansible-vault, ansible-inventory or ad hoc ansible,
 // which print what they decrypt.
 func isPlaybook(pid int) bool {
@@ -76,15 +85,13 @@ func isPlaybook(pid int) bool {
 		return false
 	}
 	args := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
-	for i, a := range args {
-		if i > 1 {
-			break
-		}
-		if filepath.Base(a) == "ansible-playbook" {
-			return true
+	if python.MatchString(filepath.Base(args[0])) {
+		args = args[1:]
+		for len(args) > 0 && pythonFlags.MatchString(args[0]) {
+			args = args[1:]
 		}
 	}
-	return false
+	return len(args) > 0 && filepath.Base(args[0]) == "ansible-playbook"
 }
 
 // underPlaybook reports whether pid is, or runs under, ansible-playbook.

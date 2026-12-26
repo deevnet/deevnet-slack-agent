@@ -97,6 +97,39 @@ func TestOnlyAPlaybookAndWhatRunsUnderIt(t *testing.T) {
 	}
 }
 
+func TestWhichCommandLinesAreAPlaybook(t *testing.T) {
+	root := t.TempDir()
+	procRoot = root
+	t.Cleanup(func() { procRoot = "/proc" })
+	for i, c := range []struct {
+		args string
+		want bool
+	}{
+		{"/usr/bin/python3 -P /usr/bin/ansible-playbook site.yml", true}, // Fedora's own shebang
+		{"/usr/bin/python3 -sP /usr/bin/ansible-playbook site.yml", true},
+		{"/usr/bin/python3.14 /home/op/.local/bin/ansible-playbook site.yml", true},
+		{"/usr/bin/ansible-playbook site.yml", true},
+		{"/usr/bin/python3 -P /usr/bin/ansible-vault view ansible-playbook", false},
+		{"/usr/bin/python3 -P /usr/bin/ansible-inventory --list", false},
+		{"/usr/bin/python3 -P /usr/bin/ansible all -m debug", false},
+		{"/usr/bin/python3 -c ansible-playbook", false},
+		{"/usr/bin/python3 -P -c ansible-playbook", false},
+		{"/usr/bin/python3 -Pc ansible-playbook", false},
+		{"/usr/bin/python3 -m ansible-playbook", false},
+		{"/usr/bin/python3 -X ansible-playbook other.py", false},
+		{"/usr/bin/python3 -P", false},
+		{"/usr/bin/cat ansible-playbook", false},
+		{"", false},
+	} {
+		d := filepath.Join(root, fmt.Sprint(i+100))
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(filepath.Join(d, "cmdline"), []byte(strings.ReplaceAll(c.args, " ", "\x00")+"\x00"), 0o644)
+		if got := isPlaybook(i + 100); got != c.want {
+			t.Errorf("%q: got %v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
 func TestTheAgentHoldsTheKeyReadOnly(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	block, err := ssh.MarshalPrivateKey(priv, "")
