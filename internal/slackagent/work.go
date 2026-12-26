@@ -24,7 +24,7 @@ type Broker interface {
 // BrokerClient reaches the session broker over its socket.
 type BrokerClient struct{ Socket string }
 
-var brokerErrors = []error{broker.ErrLocked, broker.ErrBadCode, broker.ErrOtherThread, broker.ErrSealed, broker.ErrOpening}
+var brokerErrors = []error{broker.ErrLocked, broker.ErrBadCode, broker.ErrOtherThread, broker.ErrSealed, broker.ErrOpening, broker.ErrClosing}
 
 func (c BrokerClient) do(ctx context.Context, r broker.Request) (broker.Status, error) {
 	rep, err := broker.Ask(ctx, c.Socket, r)
@@ -179,6 +179,8 @@ func describe(st broker.Status, thread string) string {
 		return "open until " + st.Until.Local().Format("15:04 MST")
 	case st.Open:
 		return "sealed for this thread: a work session is open in another thread"
+	case st.Closing:
+		return "closed, but OpenBao is not sealed yet: the broker is still trying"
 	default:
 		return "sealed"
 	}

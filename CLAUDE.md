@@ -76,6 +76,9 @@ make stage VERSION=vX.Y.Z   # on the build server: fetch the release, check it, 
 - **The broker gives secrets to as few as it can.** The vault password goes only to
   `ansible-playbook` and what runs under it (never `ansible-vault`, `ansible-inventory` or ad hoc
   `ansible`, which print what they decrypt). Share 2 goes once, only to the play the broker runs.
+  Closing a session is a play too: it gets the password and the session key afresh, and nothing else
+  does by then. "Sealed" is said only once that play has succeeded. Test a change here through
+  `play_test.go`, which runs real processes: fakes hid two faults.
   Its sockets answer only the operator and root, and its SSH agent is read-only to clients. A test
   or log never holds a real kit: fixtures say `not-real`.
 - **The transcript check answers names and counts, never a value,** and is refused to anything
